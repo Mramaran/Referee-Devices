@@ -38,14 +38,30 @@ serverapp = "referee.flower_app.server_app:app"
 clientapp = "referee.flower_app.client:app"
 
 [tool.flwr.app.config]
+# Every key that `flwr run --run-config` may override must be declared here (flwr 1.44
+# rejects undeclared keys). RunConfig fields use "-" for "_"; values = RunConfig defaults
+# except name/seed. A relative out-dir resolves against flower-superlink's working dir.
 name = "flower-mv5"
 seed = 200
 arm = "referee"
 n-trainers = 2
 n-infer-only = 3
 rounds = 30
-infer-quant = "4bit"
 local-steps = ""
+lr = 5e-4
+train-batch = 16
+score-batch = 64
+max-len = 128
+dirichlet-alpha = 0.5
+big-share = 0.6
+lam = 1.0
+tail-frac = 0.25
+se-cut = 1.0
+infer-quant = "4bit"
+max-train = 20000
+max-test = 4000
 out-dir = "runs"
 timeout = 3600.0
 wait-for-nodes = 600.0
+allow-reserved-seed = false
+strict = false

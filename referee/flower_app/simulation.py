@@ -8,7 +8,7 @@ at once; ``pull_messages`` returns the replies. No threads, no network, determin
 from __future__ import annotations
 
 import uuid
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -19,7 +19,7 @@ from flwr.serverapp import Grid
 from flwr.supercore.task_identity import TaskIdentity
 
 from referee.config import RunConfig
-from referee.engine import _setup, _test_batches, log_metrics, prepare_run_dir, seed_all
+from referee.engine import _setup, _test_batches, begin_run, log_metrics
 from referee.flower_app.client import make_client_app
 from referee.flower_app.payload import NODE_IDX_KEY, vec_to_array
 from referee.flower_app.strategy import RefereeStrategy
@@ -95,26 +95,30 @@ def _server_identity(run_id: int = 0, node_id: int = 1) -> Iterator[None]:
 
 
 def run_flower_simulation(cfg: RunConfig, base_factory=None,
-                          reply_order_seed: int | None = None) -> Path:
+                          reply_order_seed: int | None = None,
+                          wrap_client: Callable[[ClientApp], Callable] | None = None,
+                          strict: bool = False) -> Path:
     """``engine.run`` through Flower: same config.json, metrics.jsonl and audit.jsonl.
 
     Devices are built once (``engine._setup``) and each node's ClientApp context names
-    its device idx; node ids deliberately do not follow device order.
+    its device idx; node ids deliberately do not follow device order. ``wrap_client``
+    (tests) wraps the ClientApp, e.g. to inject failures.
     """
-    rng = seed_all(cfg)
-    d = prepare_run_dir(cfg)
+    rng, d = begin_run(cfg)
     devices, fp32_model = _setup(cfg, base_factory)
     label_ids = devices[0].label_ids
     test_batches = _test_batches(devices, cfg, devices[0].pad_token_id)
 
     client_app = make_client_app(lambda _cfg, ctx: devices[int(ctx.node_config[NODE_IDX_KEY])])
     node_ids = {1000 + 7 * (cfg.n_devices - i): i for i in range(cfg.n_devices)}
-    grid = LocalGrid(client_app, node_ids, reply_order_seed)
+    grid = LocalGrid(wrap_client(client_app) if wrap_client else client_app, node_ids,
+                     reply_order_seed)
 
     def on_round_end(r, b, seconds):
         log_metrics(d, r, fp32_model, b, test_batches, label_ids, seconds)
 
-    strategy = RefereeStrategy(cfg, d, rng, on_round_end=on_round_end)
+    strategy = RefereeStrategy(cfg, d, rng, on_round_end=on_round_end,
+                               expected_hashes=[dv.split_hash for dv in devices], strict=strict)
     with _server_identity():
         strategy.start(grid, ArrayRecord({"b": vec_to_array(get_b(fp32_model))}),
                        num_rounds=cfg.rounds)

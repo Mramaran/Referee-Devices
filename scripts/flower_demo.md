@@ -57,7 +57,7 @@ Flower path and `engine.run` cannot drift apart.
 
 | Engine step | Flower message | Who |
 |---|---|---|
-| (once) which node is which device | `query.hello` -> `device-idx`, `n-val`, `n-train` | every node |
+| (once) which node is which device | `query.hello` -> `device-idx`, `n-val`, `n-train`, `split-hash` | every node |
 | draw val/train row indices | server-side `draw_round` with `default_rng(seed)`, indices sent in messages | ServerApp |
 | Propose (`train_proposal`) | `train` -> `update/delta` (float32), `num-examples` | trainers (an inference-only node replies with an empty update and `num-examples=0`) |
 | median rescale | server | ServerApp |
@@ -69,51 +69,107 @@ Flower path and `engine.run` cannot drift apart.
 Replies are re-ordered by device idx before anything is aggregated (Flower returns them in
 arrival order). `RefereeStrategy.start` overrides the base loop because a referee round
 needs a handshake, a global-B update after scoring (not after training) and a third round
-trip; it still calls the four standard hooks.
+trip; it still calls the four standard hooks (`evaluate_fn` / `should_stop` are rejected).
+
+**Absent devices.** A device whose reply is an error, missing, or malformed (wrong
+ScoreRow length, wrong delta shape) is absent for that round only, with the reason in the
+audit `note`: its proposal is left out; its ScoreRow is filled by the plan's rule (each
+proposal gets the worst `c` any present device gave, and the device keeps its last
+excess), so it still counts in the worst-off quarter. `--run-config "strict=true"` aborts
+the run on the first such event instead. After every demo run check that every audit
+record has `present` all true (snippet in section 6).
+
+**Partition check.** At `query.hello` every node reports a fingerprint of its rows
+(`split-hash`: positions and labels of its train/val/test rows); the ServerApp compares it
+with its own partition and aborts with "device i holds different data rows" on any
+mismatch (different code, AG News copy or run config on that machine).
 
 Node config keys: `device-idx` (required, 0..4; 0-1 trainers, 2-4 inference-only) and
 `infer-quant` (optional per-node override of the inference model: `"fp32"` on a CPU-only
 machine, since `8bit` and `4bit` need CUDA in `referee/model.py`).
 
-Outputs in `<out-dir>/<name>/`: `config.json`, `metrics.jsonl`, `audit.jsonl` (same format
-as the engine) and `nodes.jsonl` (one line per round, phase and device:
-`setup_seconds` = building the device in that ClientApp process, `compute_seconds` = the
-step itself, `peak_rss_mb` = that process's peak resident memory).
+Outputs in `<out-dir>/<name>/` (all four are cleared when a run with the same name
+starts): `config.json`, `metrics.jsonl`, `audit.jsonl` (same format as the engine) and
+`nodes.jsonl`, one line per round, phase and device with, for that message's ClientApp
+process: `device_setup_seconds` (building the Device: node data from the disk cache plus
+the model), `compute_seconds` (the step itself), `process_seconds` (wall time from the
+process start to the reply: Python start-up, imports, FAB loading, device setup and the
+step) and `peak_rss_mb` (peak resident memory of that process).
 
-Run config keys (`[tool.flwr.app.config]`, override with `--run-config`): every
-`RunConfig` field with `-` for `_` (`local-steps` is `"20,10"` or `""`), plus `timeout`,
-`wait-for-nodes`, `allow-reserved-seed`. Defaults: `name="flower-mv5"`, `seed=200`
-(dev seed; 0-9 and 100-104 are refused), 30 rounds, `arm="referee"`, `infer-quant="4bit"`,
-`out-dir="runs"`. Always pass an absolute `out-dir`: the ServerApp runs in a subprocess
-of the SuperLink, from a different working directory.
+Run config (`[tool.flwr.app.config]` in `pyproject.toml`): flwr 1.44 only accepts
+`--run-config` keys that are declared there, so every `RunConfig` field is declared (with
+`-` for `_`; `local-steps` is `"20,10"` or `""`) with the `RunConfig` default, plus
+`timeout`, `wait-for-nodes`, `allow-reserved-seed` and `strict`. Defaults:
+`name="flower-mv5"`, `seed=200` (dev seed; 0-9 and 100-104 are refused unless
+`allow-reserved-seed=true`), 30 rounds, `arm="referee"`, `infer-quant="4bit"`,
+`out-dir="runs"`. A relative `out-dir` resolves against the directory `flower-superlink`
+was started in (the ServerApp is its subprocess; verified): start the SuperLink from the
+repo root and the run lands in `<repo>/runs/<name>`.
+
+**Per-message cost.** Flower 1.44 starts a fresh `flwr-clientapp` process for every
+message, so every message pays Python start-up, imports (torch, transformers, peft,
+datasets, flwr), FAB loading and the model load. Node data is not rebuilt: the first
+message on a node (`query.hello`) partitions AG News by labels, tokenises only that
+device's rows (val/test, plus train for a trainer; the official test split is not
+touched) and saves them with `Dataset.save_to_disk` under
+`$REFEREE_NODE_CACHE` (default `~/.cache/referee/nodes/<key>`), the key covering the
+data-relevant config, the device idx, the tokenizer and the transformers/datasets
+versions; later messages `load_from_disk`. Scoring and test evaluation only compute the
+LM head at each row's prediction position (no `batch x seq x 50272` logits tensor), so
+five processes on one 8 GB GPU are fine memory-wise.
 
 ### Already verified offline
 
-* `pytest tests/test_flower_parity.py`: the in-process Flower run equals `engine.run` for
-  all four arms (audit `w`, gains, se, excess, loo, realised to 1e-9; test loss/acc to 1e-6),
-  including with shuffled reply order.
-* A real deployment on one machine (SuperLink + 5 SuperNodes + `flwr run`, the exact
-  flags below, ports 18000/19090-19094) with a tiny random OPT model instead of opt-125m:
-  `audit.jsonl` and `metrics.jsonl` were identical (max abs diff 0.0) to `engine.run` on
-  the same config. Per message, each ClientApp process spent about 6 s on setup (imports,
-  data, model) and the round took about 76 s, almost all of it process start-up and
-  polling: expect the real model's rounds to be dominated by this overhead too.
+* `pytest tests/test_flower_parity.py tests/test_flower_robustness.py`: the in-process
+  Flower run equals `engine.run` for all four arms (audit `w`, gains, se, excess, loo,
+  realised to 1e-9; test loss/acc to 1e-6), with shuffled reply order too; absent devices,
+  malformed replies, strict mode, the partition check and the node cache are tested.
+* A real deployment on one machine (SuperLink + 5 SuperNodes + `flwr run` with the flags
+  below, ports 18000/19090-19094, relative `out-dir`) with a tiny random OPT instead of
+  opt-125m: `audit.jsonl` and `metrics.jsonl` identical (max abs diff 0.0) to `engine.run`
+  on the same config. Timing (this machine, five SuperNodes plus the SuperLink on one
+  host): every message's ClientApp process took about 22-25 s from process start to reply
+  (`process_seconds`), of which about 6 s was device setup and well under 1 s the step
+  itself; a round (three round trips) took 76-83 s.
+
+### Expected duration with the real model
+
+Per message, about 16-19 s of the tiny-model figure above is model-independent (process
+start, imports, FAB loading, Flower polling); the real model adds the opt-125m load
+(about 2-5 s; 4-bit on the GPU at the slow end) and the step itself (train on the GPU:
+about 3-5 s for 20 steps; one scoring pass on a laptop CPU: roughly 5-15 s). So expect
+about 25-40 s per round trip and 1.5-2 minutes per round (three round trips), plus the
+ServerApp's test evaluation (a few seconds on a GPU, about a minute on a CPU). The first
+message on each node also builds its node cache (AG News load and tokenising that
+device's rows: 10-30 s), and the ServerApp tokenises the full partition once at start.
+
+* Step 6 (30 rounds, one machine): roughly 45-60 minutes.
+* Step 7 (5 rounds, two laptops): roughly 8-12 minutes, plus a minute or two of start-up.
+
+These are estimates from the tiny-model measurement, not measurements of the real model;
+record the real numbers in section 6.
 
 ## 3. Before the demo (every machine)
 
+Every machine needs the same code and the same library versions (the partition check
+aborts otherwise):
+
 ```bash
-cd <repo>
-uv venv --python 3.11 .venv && uv pip install --python .venv/bin/python -e ".[dev]"
+cd <repo>                                   # same git commit on both laptops
+uv venv --python 3.11 .venv
+grep -v '^-e ' requirements.lock.txt > /tmp/referee-lock.txt   # drop the editable line (absolute path)
+uv pip install --python .venv/bin/python -r /tmp/referee-lock.txt
+uv pip install --python .venv/bin/python --no-deps -e ".[dev]"
 source .venv/bin/activate            # flower-superlink/-supernode/flwr-clientapp must be on PATH
 # fetch the model and AG News into the Hugging Face cache once (needs internet)
 python -c "from transformers import AutoTokenizer, AutoModelForCausalLM as M; \
 AutoTokenizer.from_pretrained('facebook/opt-125m'); M.from_pretrained('facebook/opt-125m'); \
 from referee.data import _hf_agnews; _hf_agnews()"
 export HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1   # in every terminal from here on
-flwr config list                     # shows the Flower config file path; add the connection:
+flwr config list                     # shows the Flower config file path
 ```
 
-Add to that `config.toml` (on laptop 1 only; `flwr run` is issued there):
+Add the connection to that `config.toml` on laptop 1 (`flwr run` is issued there):
 
 ```toml
 [superlink.referee-local]
@@ -121,15 +177,13 @@ address = "127.0.0.1:8000"
 insecure = true
 ```
 
-Every node rebuilds the same partition from the run config (same seed, same
-`max_train`), so all machines need the same code and the same cached AG News.
-
 ## 4. Step 6: 5-node demo on one machine (real model)
 
-Six terminals on laptop 1, each with the venv activated and the offline variables set:
+Seven terminals on laptop 1, each with the venv activated and the offline variables set,
+all started from the repo root:
 
 ```bash
-# A: SuperLink
+# A: SuperLink (listens on 127.0.0.1:8000 only, the default)
 flower-superlink --insecure --disable-runtime-dependency-installation
 # B-F: one SuperNode per device (unique Runtime API ports)
 flower-supernode --insecure --superlink 127.0.0.1:8000 --port 9094 --node-config "device-idx=0"
@@ -137,92 +191,140 @@ flower-supernode --insecure --superlink 127.0.0.1:8000 --port 9095 --node-config
 flower-supernode --insecure --superlink 127.0.0.1:8000 --port 9096 --node-config "device-idx=2"
 flower-supernode --insecure --superlink 127.0.0.1:8000 --port 9097 --node-config "device-idx=3"
 flower-supernode --insecure --superlink 127.0.0.1:8000 --port 9098 --node-config "device-idx=4"
-# G: the run (from the repo root)
-flwr run . referee-local --stream --run-config "out-dir='$PWD/runs'"
+# G: the run
+flwr run . referee-local --stream
 python scripts/plot_curves.py runs/flower-mv5
 ```
 
-No CUDA on this machine: add `infer-quant='fp32'` to `--run-config` (4-bit needs CUDA).
+No CUDA on this machine: add `--run-config "infer-quant='fp32'"` (4-bit needs CUDA).
 Expected: `curves.png` has the shape of the Task 7 `mv5` run and every device's loss falls.
-With the same config as `mv5` (`seed 200`, `arm referee`, `infer-quant`), `audit.jsonl`
-should equal `runs/mv5/audit.jsonl` up to GPU nondeterminism.
+With the same config as `mv5` (`seed 200`, `arm referee`, same `infer-quant`),
+`audit.jsonl` should equal `runs/mv5/audit.jsonl` up to GPU nondeterminism.
 
 ## 5. Step 7: the real CPU referee on a second laptop
 
-Both laptops on one phone hotspot (or a cable). Find laptop 1's address (`ip -4 addr`,
-e.g. `192.168.43.10`) and let laptop 2 reach TCP 8000 (`sudo ufw allow 8000/tcp` if a
-firewall is on). Binding to `0.0.0.0` with `--insecure` exposes the unauthenticated
-Control API on that network: use a private hotspot only.
+### Security first
 
-Laptop 1 (server + devices 0-3):
+With `--insecure`, Flower 1.44 OSS has **no authentication** on the SuperLink's Control
+and Fleet APIs, which share the one port (`--port`, default 8000). Anyone who can reach
+that port can submit a run, and a run is arbitrary Python: it executes as your user on
+laptop 1 (the ServerApp) and on every connected SuperNode (the ClientApp). Do not expose
+the port to a network you do not control. In order of preference:
 
-```bash
-flower-superlink --insecure --disable-runtime-dependency-installation --host 0.0.0.0
-flower-supernode --insecure --superlink 127.0.0.1:8000 --port 9094 --node-config "device-idx=0"
-flower-supernode --insecure --superlink 127.0.0.1:8000 --port 9095 --node-config "device-idx=1"
-flower-supernode --insecure --superlink 127.0.0.1:8000 --port 9096 --node-config "device-idx=2"
-flower-supernode --insecure --superlink 127.0.0.1:8000 --port 9097 --node-config "device-idx=3"
-```
-
-Laptop 2 (inference-only device 4, GPU hidden, fp32 on CPU):
+**Option 1 (recommended): SSH tunnel; the SuperLink stays on 127.0.0.1.** Laptop 1 runs
+an SSH server (`sudo apt install openssh-server`); laptop 2 forwards its own local port
+8000 to laptop 1's loopback port 8000, and its SuperNode talks to `127.0.0.1:8000`:
 
 ```bash
-CUDA_VISIBLE_DEVICES="" flower-supernode --insecure --superlink 192.168.43.10:8000 \
+# laptop 1: SuperLink exactly as in Step 6 (default --host 127.0.0.1, --port 8000)
+flower-superlink --insecure --disable-runtime-dependency-installation
+# laptop 2, terminal 1: the tunnel (keep it open for the whole demo)
+ssh -N -L 8000:127.0.0.1:8000 <user>@<laptop1-ip>
+# laptop 2, terminal 2: the referee SuperNode, CPU only, fp32
+CUDA_VISIBLE_DEVICES="" flower-supernode --insecure --superlink 127.0.0.1:8000 \
     --port 9094 --node-config 'device-idx=4 infer-quant="fp32"'
 ```
 
-Then on laptop 1:
+Traffic is encrypted by SSH, and only someone with an SSH login on laptop 1 can reach the
+SuperLink.
+
+**Option 2: bind to the hotspot address only, firewall scoped to laptop 2.** Not
+`0.0.0.0`. With `--host <laptop1-ip>` the SuperLink no longer listens on 127.0.0.1, so
+laptop 1's own SuperNodes and the `flwr` connection must use that address too:
 
 ```bash
-flwr run . referee-local --stream \
-  --run-config "name='flower-referee' rounds=5 out-dir='$PWD/runs'"
+# laptop 1
+sudo ufw allow from <laptop2-ip> to any port 8000 proto tcp
+flower-superlink --insecure --disable-runtime-dependency-installation --host <laptop1-ip> --port 8000
+flower-supernode --insecure --superlink <laptop1-ip>:8000 --port 9094 --node-config "device-idx=0"
+# ... devices 1-3 likewise on ports 9095-9097
+# in config.toml: [superlink.referee-local] address = "<laptop1-ip>:8000"
+# laptop 2
+CUDA_VISIBLE_DEVICES="" flower-supernode --insecure --superlink <laptop1-ip>:8000 \
+    --port 9094 --node-config 'device-idx=4 infer-quant="fp32"'
+# after the demo, on laptop 1: remove the rule
+sudo ufw delete allow from <laptop2-ip> to any port 8000 proto tcp
+```
+
+(If ufw is inactive, `sudo ufw status` says so; then nothing filters the port and anyone
+on the hotspot can reach it during the demo; prefer option 1.)
+
+### Network check (before starting Flower)
+
+```bash
+ip -4 addr                                     # each laptop: its hotspot address
+ping -c 3 <laptop1-ip>                         # from laptop 2
+nc -vz <laptop1-ip> 22                         # option 1: SSH reachable
+nc -vz <laptop1-ip> 8000                       # option 2, once the SuperLink runs
+```
+
+Many phone hotspots enable **client isolation** (devices on the hotspot cannot reach each
+other; ping fails although both have addresses). If so, turn it off in the hotspot
+settings, use another hotspot, or connect the laptops with a cable.
+
+### The run
+
+Laptop 1, with the SuperLink as in option 1 or 2 and devices 0-3 as in Step 6 (option 2:
+`--superlink <laptop1-ip>:8000`), and laptop 2's SuperNode running:
+
+```bash
+flwr run . referee-local --stream --run-config "name='flower-referee' rounds=5"
 ```
 
 The ServerApp waits up to `wait-for-nodes` seconds (default 600) until all five nodes are
-connected, then checks that devices 0-4 each answered exactly once.
+connected, then checks that devices 0-4 each answered once with the expected rows.
 
-### What to record
+## 6. What to record
 
 ```bash
-python - <<'EOF'
+python - <<'PY'
 import json, collections
-rows = [json.loads(l) for l in open("runs/flower-referee/nodes.jsonl")]
-ref = [r for r in rows if r["device"] == 4]
-per_round = collections.defaultdict(float)
+run = "runs/flower-referee"
+audit = [json.loads(l) for l in open(f"{run}/audit.jsonl")]
+print("all devices present every round:",
+      all(all(r["present"]) for r in audit if "present" in r))
+print("notes:", sorted({r["note"] for r in audit if r.get("note")}))
+rows = [json.loads(l) for l in open(f"{run}/nodes.jsonl")]
+ref = [r for r in rows if r["device"] == 4 and r["round"] > 0]
+busy = collections.defaultdict(float)
 for r in ref:
-    if r["round"] > 0:
-        per_round[r["round"]] += r["setup_seconds"] + r["compute_seconds"]
-print("referee busy seconds per round:", {k: round(v, 1) for k, v in per_round.items()})
+    busy[r["round"]] += r["process_seconds"]
+print("referee process seconds per round (score + realised):", {k: round(v, 1) for k, v in busy.items()})
 print("one scoring pass (score compute_seconds):",
       [round(r["compute_seconds"], 2) for r in ref if r["phase"] == "score"])
 print("referee peak RSS MB:", max(r["peak_rss_mb"] for r in ref))
-print("round seconds:", [round(json.loads(l)["seconds"], 1)
-      for l in open("runs/flower-referee/metrics.jsonl")][1:])
-EOF
+print("round seconds:", [round(json.loads(l)["seconds"], 1) for l in open(f"{run}/metrics.jsonl")][1:])
+PY
 ```
 
 `compute_seconds` of the `score` phase is one scoring pass on the CPU laptop (2 proposals
-on a 64-example batch). Expected: seconds, not minutes. `setup_seconds` is the per-message
-cost of Flower's process-per-message ClientApp (model + data load), not of the referee
-protocol. `peak_rss_mb` includes that setup.
+on a 64-example batch, 3 forward passes). Expected: seconds, not minutes.
+`process_seconds - compute_seconds` is Flower's per-message process overhead, not the
+referee protocol. `peak_rss_mb` includes imports and the model load.
 
 | Quantity | Value |
 |---|---|
 | laptop 1 (CPU/GPU, RAM) | |
 | laptop 2 (CPU, RAM) | |
-| network (hotspot / cable) | |
+| network (hotspot / cable; option 1 or 2) | |
+| all audit `present` flags true (yes/no) | |
 | round seconds (metrics.jsonl, rounds 1-5) | |
-| referee busy seconds per round (device 4) | |
+| referee process seconds per round (device 4) | |
 | one scoring pass on the CPU laptop (s) | |
 | referee peak memory (MB, device 4) | |
 | every device's loss falls (yes/no) | |
 
-## 6. Troubleshooting
+## 7. Troubleshooting
 
 * `only k of 5 nodes connected`: a SuperNode is down or cannot reach `--superlink`.
 * `two nodes claim device i`: two SuperNodes got the same `device-idx`.
 * `device i has the wrong role`: `n-trainers` in the run config does not match the indices.
-* A failed ClientApp shows up as `device i failed: ...` in the `flwr run --stream` log; that
-  device's row is marked absent in the audit record for that round.
+* `device i holds different data rows`: that machine has different code, library
+  versions, AG News copy or run config; reinstall from `requirements.lock.txt`, same commit.
+* A failed ClientApp shows up as `device i failed: ...` in the `flwr run --stream` log and
+  in the audit `note`; the device is absent for that round (or the run aborts with
+  `strict=true`).
 * `quant='4bit' requires CUDA`: set `infer-quant="fp32"` in that node's `--node-config`
   (or in `--run-config` for all nodes).
+* Stale node cache after changing data code: delete `~/.cache/referee/nodes` (or the
+  `$REFEREE_NODE_CACHE` directory).

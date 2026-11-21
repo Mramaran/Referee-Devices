@@ -7,14 +7,20 @@ Handlers (see ``payload`` for the wire format):
   update and ``num-examples = 0``.
 * ``@app.evaluate()`` = Score. Every device scores the median-rescaled proposals on its
   validation batch with ``score_proposals`` and replies with the ScoreRow.
-* ``@app.query("hello")`` reports which device this node is and its split sizes.
+* ``@app.query("hello")`` reports which device this node is, its split sizes and the
+  fingerprint of its rows (``split-hash``).
 * ``@app.query("realised")`` reports the validation-batch loss at the mixed B.
 
 Which device a node is comes from ``context.node_config["device-idx"]`` (SuperNode flag
 ``--node-config "device-idx=4"``); ``node_config["infer-quant"]`` optionally overrides the
 inference-only model's quantisation on that node (e.g. ``"fp32"`` on a CPU-only laptop).
-Every reply also carries ``compute-seconds`` (the step itself), ``setup-seconds``
-(building the device) and ``peak-rss-mb`` (this process's peak resident memory).
+
+Every reply carries timing and memory of the node's ClientApp process:
+``device-setup-seconds`` (building the Device: data + model), ``compute-seconds`` (the
+step itself), ``process-seconds`` (wall time from the start of this process to the reply,
+i.e. Python start-up, imports, FAB loading, device setup and the step; meaningful in
+deployment, where Flower 1.44 starts one process per message) and ``peak-rss-mb`` (this
+process's peak resident memory).
 """
 from __future__ import annotations
 
@@ -44,8 +50,19 @@ def peak_rss_mb() -> float:
     return kb / (1024.0 * 1024.0) if sys.platform == "darwin" else kb / 1024.0
 
 
+def process_seconds() -> float:
+    """Wall seconds since this process started (-1 if unknown)."""
+    try:
+        import psutil
+
+        return time.time() - psutil.Process().create_time()
+    except Exception:  # psutil missing or unsupported platform
+        return -1.0
+
+
 def _stats(setup: float, compute: float) -> dict:
-    return {"setup-seconds": setup, "compute-seconds": compute, "peak-rss-mb": peak_rss_mb()}
+    return {"device-setup-seconds": setup, "compute-seconds": compute,
+            "process-seconds": process_seconds(), "peak-rss-mb": peak_rss_mb()}
 
 
 def make_client_app(get_device: DeviceProvider) -> ClientApp:
@@ -63,7 +80,8 @@ def make_client_app(get_device: DeviceProvider) -> ClientApp:
         _cfg, d, setup = _device(msg, context)
         node = ConfigRecord({"device-idx": int(d.idx), "is-trainer": bool(d.is_trainer),
                              "n-val": int(len(d.val)),
-                             "n-train": int(len(d.train)) if d.is_trainer else 0})
+                             "n-train": int(len(d.train)) if d.is_trainer else 0,
+                             "split-hash": str(d.split_hash or "")})
         return Message(RecordDict({"node": node, "metrics": metrics(**_stats(setup, 0.0))}),
                        reply_to=msg)
 
@@ -119,7 +137,14 @@ _NODE_CACHE: dict[tuple, Device] = {}
 
 
 def node_device(cfg: RunConfig, context: Context) -> Device:
-    """Build (once per process) the device named by ``context.node_config``."""
+    """The device named by ``context.node_config``, built with ``build_node_device``.
+
+    Flower 1.44 runs every message in a fresh ``flwr-clientapp`` process, so in
+    deployment ``_NODE_CACHE`` never outlives one message: each message loads the model
+    again and reads this device's tokenised rows from the on-disk node cache
+    (``data.node_datasets``; built by the first message, normally ``query.hello``). The
+    in-memory cache only helps when several messages share a process.
+    """
     if NODE_IDX_KEY not in context.node_config:
         raise ValueError(f"SuperNode has no {NODE_IDX_KEY!r} in its node_config; start it "
                          f"with --node-config \"{NODE_IDX_KEY}=<0..{cfg.n_devices - 1}>\"")

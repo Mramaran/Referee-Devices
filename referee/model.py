@@ -96,14 +96,39 @@ def label_token_ids(tokenizer) -> list[int]:
     return [tokenizer(w, add_special_tokens=False)["input_ids"][0] for w in LABEL_WORDS]
 
 
+class _LastPositionHead(torch.nn.Module):
+    """Stand-in LM head: applies ``head`` only at each row's prediction position and
+    keeps only the label tokens, returning shape (n, 1, len(label_ids))."""
+
+    def __init__(self, head, last: torch.Tensor, label_ids):
+        super().__init__()
+        self.head, self.last, self.label_ids = head, last, list(label_ids)
+
+    def forward(self, hidden: torch.Tensor) -> torch.Tensor:
+        at_last = hidden[torch.arange(hidden.shape[0], device=hidden.device), self.last]
+        return self.head(at_last)[:, self.label_ids].unsqueeze(1)
+
+
 def _label_logits(model, batch, label_ids) -> torch.Tensor:
+    """Label-token logits at the last non-pad position, shape (n, len(label_ids)).
+
+    The model is called as usual (so PEFT and forward hooks behave as before), but its
+    LM head is swapped for one that only sees the n prediction positions, so the
+    (n, seq, vocab) logits tensor is never materialised. ``get_base_model()`` unwraps
+    PEFT; ``get/set_output_embeddings`` find the head (``lm_head`` for OPT).
+    """
     dev = next(model.parameters()).device
     ids = batch["input_ids"].to(dev)
     mask = batch["attention_mask"].to(dev)
-    logits = model(input_ids=ids, attention_mask=mask).logits
     last = mask.sum(-1) - 1
-    at_last = logits[torch.arange(ids.shape[0], device=dev), last]
-    return at_last[:, list(label_ids)].float()
+    base = model.get_base_model() if hasattr(model, "get_base_model") else model
+    head = base.get_output_embeddings()
+    base.set_output_embeddings(_LastPositionHead(head, last, label_ids))
+    try:
+        logits = model(input_ids=ids, attention_mask=mask, use_cache=False).logits
+    finally:
+        base.set_output_embeddings(head)
+    return logits[:, 0, :].float()
 
 
 def label_loss(model, batch: dict, label_ids: list[int]) -> torch.Tensor:

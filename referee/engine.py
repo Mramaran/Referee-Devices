@@ -15,7 +15,7 @@ import torch
 from referee.arms import aggregate
 from referee.audit import AuditLog, leave_one_out
 from referee.config import RunConfig
-from referee.data import load_agnews, partition, split_device
+from referee.data import load_agnews, node_datasets, partition, split_device, split_hash
 from referee.mix import MixResult
 from referee.model import (MODEL_NAME, build_model, get_b, label_acc, label_loss,
                            label_token_ids, set_b)
@@ -34,6 +34,7 @@ class Device:
     n_train: int
     label_ids: list[int] | None = None  # label-token ids of the shared tokenizer
     pad_token_id: int = 0
+    split_hash: str | None = None  # fingerprint of this device's rows (data.split_hash)
 
 
 class _RealFactory:
@@ -48,6 +49,10 @@ class _RealFactory:
 
     def data(self, cfg):
         return load_agnews(cfg, self.tokenizer)
+
+    def node_data(self, cfg, idx: int) -> dict:
+        """One device's rows only, tokenised once and cached on disk."""
+        return node_datasets(cfg, idx, self.tokenizer)
 
 
 def _make_model(factory, quant: str, device: str, a_seed: int):
@@ -95,10 +100,10 @@ def _load_partition(cfg: RunConfig, base_factory=None):
     train_ds, _test_ds = factory.data(cfg)  # official test set unused in Phase 1
     labels = np.asarray(train_ds["label"])
     parts = partition(labels, cfg.n_devices, cfg.dirichlet_alpha, cfg.big_share, cfg.seed)
-    return factory, train_ds, parts
+    return factory, train_ds, parts, labels
 
 
-def _make_device(cfg: RunConfig, i: int, train_ds, part, model, factory) -> Device:
+def _make_device(cfg: RunConfig, i: int, train_ds, part, model, factory, labels) -> Device:
     split = split_device(part, cfg.seed + i)
     trainer = i < cfg.n_trainers
     tr = train_ds.select(split["train"].tolist())
@@ -108,21 +113,21 @@ def _make_device(cfg: RunConfig, i: int, train_ds, part, model, factory) -> Devi
         val=train_ds.select(split["val"].tolist()),
         test=train_ds.select(split["test"].tolist()),
         n_train=len(tr), label_ids=list(factory.label_ids),
-        pad_token_id=int(factory.pad_token_id),
+        pad_token_id=int(factory.pad_token_id), split_hash=split_hash(split, labels),
     )
 
 
 def _setup(cfg: RunConfig, base_factory=None):
     _check_quant(cfg.infer_quant, base_factory)
     device = _device_for(base_factory)
-    factory, train_ds, parts = _load_partition(cfg, base_factory)
+    factory, train_ds, parts, labels = _load_partition(cfg, base_factory)
 
     fp32_model = _make_model(factory, "fp32", device, cfg.seed)
     infer_model = (_make_model(factory, cfg.infer_quant, device, cfg.seed)
                    if cfg.n_infer_only > 0 else None)
 
     devices = [_make_device(cfg, i, train_ds, idx, fp32_model if i < cfg.n_trainers else infer_model,
-                            factory)
+                            factory, labels)
                for i, idx in enumerate(parts)]
     return devices, fp32_model
 
@@ -132,23 +137,36 @@ def build_node_device(cfg: RunConfig, idx: int, base_factory=None,
     """Device ``idx`` alone, with its own model, as one federated node builds it.
 
     Same data split as ``build_devices(cfg)[idx]``; the model is fp32 for a trainer and
-    ``infer_quant`` (default ``cfg.infer_quant``) for an inference-only device.
+    ``infer_quant`` (default ``cfg.infer_quant``) for an inference-only device. With the
+    real model the rows come from ``data.node_datasets`` (only this device's rows are
+    tokenised, cached on disk), so a fresh process rebuilds the device cheaply.
     """
     if not 0 <= idx < cfg.n_devices:
         raise ValueError(f"device idx {idx} out of range for {cfg.n_devices} devices")
     quant = "fp32" if idx < cfg.n_trainers else (infer_quant or cfg.infer_quant)
     _check_quant(quant, base_factory)
-    factory, train_ds, parts = _load_partition(cfg, base_factory)
+    factory = base_factory if base_factory is not None else _RealFactory()
+    if hasattr(factory, "node_data"):
+        nd = factory.node_data(cfg, idx)
+        model = _make_model(factory, quant, _device_for(base_factory), cfg.seed)
+        return Device(idx=idx, is_trainer=idx < cfg.n_trainers, model=model, train=nd["train"],
+                      val=nd["val"], test=nd["test"], n_train=nd["n_train"],
+                      label_ids=list(factory.label_ids), pad_token_id=int(factory.pad_token_id),
+                      split_hash=nd["split_hash"])
+    _, train_ds, parts, labels = _load_partition(cfg, factory)
     model = _make_model(factory, quant, _device_for(base_factory), cfg.seed)
-    return _make_device(cfg, idx, train_ds, parts[idx], model, factory)
+    return _make_device(cfg, idx, train_ds, parts[idx], model, factory, labels)
 
 
 def build_server_eval(cfg: RunConfig, base_factory=None):
-    """(fp32 model, per-device test batches, label ids) for the engine's test metrics."""
-    factory, train_ds, parts = _load_partition(cfg, base_factory)
+    """(fp32 model, per-device test batches, label ids, per-device split hashes) for the
+    engine's test metrics and the partition check against the nodes."""
+    factory, train_ds, parts, labels = _load_partition(cfg, base_factory)
     model = _make_model(factory, "fp32", _device_for(base_factory), cfg.seed)
-    devices = [_make_device(cfg, i, train_ds, idx, model, factory) for i, idx in enumerate(parts)]
-    return model, _test_batches(devices, cfg, int(factory.pad_token_id)), list(factory.label_ids)
+    devices = [_make_device(cfg, i, train_ds, idx, model, factory, labels)
+               for i, idx in enumerate(parts)]
+    return (model, _test_batches(devices, cfg, int(factory.pad_token_id)),
+            list(factory.label_ids), [dv.split_hash for dv in devices])
 
 
 def _steps(cfg: RunConfig, i: int) -> int:
@@ -205,14 +223,45 @@ def device_loss_at(d: Device, b: torch.Tensor, val_idx: np.ndarray) -> float:
     return _mean_loss(d.model, b, collate(d.val, val_idx, d.pad_token_id), d.label_ids)
 
 
+def screen_proposal(idx: int, delta: torch.Tensor, notes: list[str],
+                    shape: torch.Size | None = None) -> bool:
+    """True if device ``idx``'s proposal is usable; otherwise append the reason to
+    ``notes``. A non-finite (or, when ``shape`` is given, wrongly shaped) proposal
+    counts as absent."""
+    if shape is not None and tuple(delta.shape) != tuple(shape):
+        notes.append(f"dropped proposal of shape {tuple(delta.shape)} from device {idx}")
+        return False
+    if not torch.isfinite(delta).all():
+        notes.append(f"dropped non-finite proposal from device {idx}")
+        return False
+    return True
+
+
+def own_index(owner: list[int], idx: int) -> int | None:
+    """Position of device ``idx``'s own proposal among the proposals, or None."""
+    return owner.index(idx) if idx in owner else None
+
+
+def realised_gain(row: ScoreRow | None, loss_at_new_b: float | None) -> float:
+    """Base loss minus the same batch's loss at the new B (NaN if either is missing)."""
+    if row is None or loss_at_new_b is None:
+        return float("nan")
+    return row.base_loss - loss_at_new_b
+
+
 def server_mix(r: int, rows: list[ScoreRow | None], raw: list[torch.Tensor], owner: list[int],
                n_examples: list[int], excess_state: np.ndarray, cfg: RunConfig,
-               audit: AuditLog, b_global: torch.Tensor, notes: list[str] = ()) -> torch.Tensor:
+               audit: AuditLog, b_global: torch.Tensor, notes: list[str] = (),
+               last_excess: np.ndarray | None = None) -> torch.Tensor:
     """Server side of a round: excess, mix, leave-one-out, audit record; returns new B.
 
     ``rows[i] is None`` marks device i absent this round (never the case in the
     in-process engine). ``excess_state`` NaN entries of present devices are filled in
-    place with this round's base loss.
+    place with this round's base loss. ``last_excess`` (updated in place) holds each
+    device's last excess: an absent device's excess is taken from it (the plan's fill
+    rule: its row gets the minimum present ``c`` and keeps its last excess), both for
+    the mix and for leave-one-out; without it an absent row's excess is NaN and
+    ``solve_mix`` drops that row.
     """
     n, k = len(rows), len(raw)
     present = np.array([row is not None for row in rows], dtype=bool)
@@ -229,6 +278,10 @@ def server_mix(r: int, rows: list[ScoreRow | None], raw: list[torch.Tensor], own
     unset = np.isnan(excess_state) & present
     excess_state[unset] = base[unset]
     excess = base - excess_state
+    if last_excess is not None:
+        excess[~present] = last_excess[~present]
+        seen = present & np.isfinite(excess)
+        last_excess[seen] = excess[seen]
 
     # 6-7. mix and leave-one-out influence
     if k == 0:
@@ -281,16 +334,14 @@ def run_round(r: int, devices: list[Device], b_global: torch.Tensor, excess_stat
             continue
         delta = device_propose(d, b_global, train_idx[d.idx], cfg)
         # 3. a non-finite proposal counts as absent
-        if not torch.isfinite(delta).all():
-            notes.append(f"dropped non-finite proposal from device {d.idx}")
+        if not screen_proposal(d.idx, delta, notes):
             continue
         raw.append(delta)
         owner.append(d.idx)
 
     # 4. every device scores the median-rescaled proposals on its own validation batch
     scored = rescale_to_median(raw) if raw else []
-    rows = [device_score(d, b_global, scored, val_idx[i],
-                         owner.index(d.idx) if d.idx in owner else None)
+    rows = [device_score(d, b_global, scored, val_idx[i], own_index(owner, d.idx))
             for i, d in enumerate(devices)]
 
     # 5-8. excess, mix, leave-one-out, audit
@@ -298,7 +349,7 @@ def run_round(r: int, devices: list[Device], b_global: torch.Tensor, excess_stat
                        cfg, audit, b_global, notes)
 
     # 9. realised gain: the same validation batch re-evaluated at the new B
-    realised = np.array([row.base_loss - device_loss_at(d, b_new, val_idx[i])
+    realised = np.array([realised_gain(row, device_loss_at(d, b_new, val_idx[i]))
                          for i, (d, row) in enumerate(zip(devices, rows))])
     audit.set_realised(r, realised)
     return b_new
@@ -342,10 +393,16 @@ def prepare_run_dir(cfg: RunConfig) -> Path:
     """Create ``out_dir/name``, drop stale logs and write config.json."""
     d = Path(cfg.out_dir) / cfg.name
     d.mkdir(parents=True, exist_ok=True)
-    for stale in ("metrics.jsonl", "audit.jsonl"):
+    for stale in ("metrics.jsonl", "audit.jsonl", "nodes.jsonl"):
         (d / stale).unlink(missing_ok=True)
     cfg.to_json(d / "config.json")
     return d
+
+
+def begin_run(cfg: RunConfig) -> tuple[np.random.Generator, Path]:
+    """Seed everything and prepare the run directory: ``(round rng, run dir)``."""
+    rng = seed_all(cfg)
+    return rng, prepare_run_dir(cfg)
 
 
 def log_metrics(d: Path, r: int, model, b: torch.Tensor, test_batches, label_ids,
@@ -359,8 +416,7 @@ def log_metrics(d: Path, r: int, model, b: torch.Tensor, test_batches, label_ids
 
 def run(cfg: RunConfig, base_factory=None) -> Path:
     """Run ``cfg.rounds`` rounds and write config.json, metrics.jsonl and audit.jsonl."""
-    rng = seed_all(cfg)
-    d = prepare_run_dir(cfg)
+    rng, d = begin_run(cfg)
 
     devices, fp32_model = _setup(cfg, base_factory)
     label_ids = devices[0].label_ids

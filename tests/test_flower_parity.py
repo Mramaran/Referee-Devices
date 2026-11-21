@@ -158,3 +158,17 @@ def test_run_config_parsing_and_reserved_seeds():
     assert config_from_run_config({"name": "x", "seed": 5, "allow-reserved-seed": True}).seed == 5
     with pytest.raises(ValueError, match="unknown"):
         config_from_run_config({"name": "x", "seed": 200, "bogus": 1})
+
+
+def test_every_run_config_key_is_declared_for_flwr_run_overrides():
+    from flwr.common.config import fuse_dicts
+
+    conf = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]["flwr"]["app"]["config"]
+    fields = {f.name.replace("_", "-") for f in dataclasses.fields(RunConfig)}
+    assert set(conf) == fields | {"timeout", "wait-for-nodes", "allow-reserved-seed", "strict"}
+    defaults = RunConfig(name="flower-mv5", seed=200)
+    assert config_from_run_config(conf) == defaults        # pyproject values = RunConfig defaults
+    fused = fuse_dicts(conf, {"lam": 2.0, "strict": True, "rounds": 5})   # what flwr run does
+    assert config_from_run_config(fused).lam == 2.0
+    with pytest.raises(ValueError):
+        fuse_dicts(conf, {"not-a-key": 1})

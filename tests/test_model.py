@@ -81,3 +81,27 @@ def test_quantised_without_cuda_raises(monkeypatch):
         model_mod.build_model(quant="4bit")
     with pytest.raises(RuntimeError, match="CUDA"):
         model_mod.build_model(quant="8bit")
+
+
+def test_label_logits_match_full_logits_on_right_padded_batch(tiny_model, label_ids):
+    import torch
+
+    from referee.model import _label_logits, label_loss, set_b, get_b
+    import torch.nn.functional as F
+
+    g = torch.Generator().manual_seed(5)
+    ids = torch.randint(4, 100, (6, 12), generator=g)
+    mask = torch.ones(6, 12, dtype=torch.long)
+    for j, n in enumerate([12, 9, 5, 12, 1, 7]):   # right padding
+        mask[j, n:] = 0
+        ids[j, n:] = 1
+    batch = {"input_ids": ids, "attention_mask": mask, "label": torch.tensor([0, 1, 2, 3, 0, 1])}
+    set_b(tiny_model, torch.randn(get_b(tiny_model).numel(), generator=g) * 0.1)
+    with torch.no_grad():
+        full = tiny_model(input_ids=ids, attention_mask=mask).logits
+        ref = full[torch.arange(6), mask.sum(-1) - 1][:, label_ids].float()
+        new = _label_logits(tiny_model, batch, label_ids)
+        torch.testing.assert_close(new, ref, atol=1e-5, rtol=0)
+        torch.testing.assert_close(label_loss(tiny_model, batch, label_ids),
+                                   F.cross_entropy(ref, batch["label"], reduction="none"),
+                                   atol=1e-5, rtol=0)
