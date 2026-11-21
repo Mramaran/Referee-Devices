@@ -106,3 +106,38 @@ def test_peak_mem_parses_mode_without_running():
     with pytest.raises(SystemExit):
         pm.parse_args(["bogus"])
     assert "torch" not in pm.__dict__
+
+
+def test_main_end_to_end_offline(tmp_path, tiny_factory, tiny_base_factory, monkeypatch):
+    import dataclasses
+    import json
+
+    import torch
+
+    import referee.engine as engine
+    import referee.model as rmodel
+
+    orig_devices, orig_build = engine.build_devices, rmodel.build_model
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(
+        engine, "build_devices",
+        lambda cfg: orig_devices(dataclasses.replace(cfg, infer_quant="fp32"), tiny_factory))
+    monkeypatch.setattr(
+        rmodel, "build_model",
+        lambda quant="fp32", device="cpu", base=None, a_seed=0:
+            orig_build("fp32", "cpu", base=tiny_base_factory(), a_seed=a_seed))
+    monkeypatch.setattr(_ac, "_require_4bit", lambda model: None)
+
+    out = tmp_path / "agreement.json"
+    _ac.main(["--seed", "200", "--rounds", "1", "--n-batches", "2", "--out", str(out)])
+    res = json.loads(out.read_text())
+    assert set(res["pairs"]) == {"fp32_gpu_vs_4bit", "fp32_gpu_vs_cpu", "4bit_vs_cpu"}
+    assert "action" in res["decision"]
+    assert set(res["seconds_per_scoring_pass"]) == {"fp32_gpu", "4bit", "cpu"}
+    assert len(res["rows"]["cpu"]) == 1 and len(res["rows"]["cpu"][0]) == 2
+    assert len(res["rows"]["cpu"][0][0]["gains"]) == 4
+
+
+def test_require_4bit_rejects_fp32(tiny_model):
+    with pytest.raises(RuntimeError, match="4-bit"):
+        _ac._require_4bit(tiny_model)

@@ -63,6 +63,13 @@ def decide(a: dict) -> dict:
             "action": "keep 4bit" if ok else "rerun with score_batch=128, then 8bit if still failing"}
 
 
+def _require_4bit(model) -> None:
+    """The reused inference-only model must really be 4-bit quantized."""
+    if not getattr(model, "is_loaded_in_4bit", False):
+        raise RuntimeError("the inference-only model is not 4-bit quantized; "
+                           "build_devices must be called with infer_quant='4bit'")
+
+
 def _parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--seed", type=int, required=True)
@@ -85,16 +92,16 @@ def main(argv=None) -> dict:
 
     from referee.config import RunConfig
     from referee.engine import _steps, build_devices, collate
-    from referee.model import get_b
+    from referee.model import build_model, get_b
     from referee.propose import rescale_to_median, train_proposal
     from referee.score import score_proposals
 
     cfg = RunConfig(name="agreement", seed=args.seed, n_trainers=4, n_infer_only=1,
                     rounds=args.rounds, score_batch=args.score_batch)
-    assert cfg.infer_quant == "4bit"
     torch.manual_seed(cfg.seed)
     devices = build_devices(cfg)
     label_ids, pad_id = devices[0].label_ids, devices[0].pad_token_id
+    _require_4bit(devices[cfg.n_trainers].model)
     scorers = {"fp32_gpu": devices[0].model,
                "4bit": devices[cfg.n_trainers].model,
                "cpu": build_model("fp32", "cpu", a_seed=cfg.seed)}
