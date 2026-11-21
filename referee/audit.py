@@ -1,0 +1,97 @@
+"""Per-round audit log of the mixing decision, with exact replay."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import numpy as np
+
+from referee.mix import MixResult, solve_mix
+
+
+def leave_one_out(excess, gains, se, cfg, present=None) -> np.ndarray:
+    """L1 change in ``w`` when each present device is additionally marked absent."""
+    excess = np.asarray(excess, dtype=float)
+    n = np.asarray(gains).shape[0]
+    pres = np.ones(n, dtype=bool) if present is None else np.asarray(present, dtype=bool).copy()
+    kw = dict(lam=cfg.lam, tail_frac=cfg.tail_frac, se_cut=cfg.se_cut)
+    w_full = solve_mix(excess, gains, se, present=pres, **kw).w
+    out = np.zeros(n)
+    for i in range(n):
+        if not pres[i]:
+            continue
+        p = pres.copy()
+        p[i] = False
+        out[i] = np.abs(w_full - solve_mix(excess, gains, se, present=p, **kw).w).sum()
+    return out
+
+
+def _clean(x):
+    """Convert to JSON-safe plain Python; NaN and infinities become None."""
+    if isinstance(x, np.ndarray):
+        return _clean(x.tolist())
+    if isinstance(x, dict):
+        return {k: _clean(v) for k, v in x.items()}
+    if isinstance(x, (list, tuple)):
+        return [_clean(v) for v in x]
+    if isinstance(x, (np.bool_, bool)):
+        return bool(x)
+    if isinstance(x, (np.integer, int)):
+        return int(x)
+    if isinstance(x, (np.floating, float)):
+        v = float(x)
+        return v if np.isfinite(v) else None
+    return x
+
+
+class AuditLog:
+    def __init__(self, path):
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+
+    def _append(self, rec: dict) -> None:
+        with open(self.path, "a") as f:
+            f.write(json.dumps(_clean(rec), allow_nan=False) + "\n")
+            f.flush()
+
+    def write(self, round, mix: MixResult, excess, gains, se, loo, proposer_norms, present=None) -> None:
+        w = np.asarray(mix.w, dtype=float)
+        excess = np.asarray(excess, dtype=float)
+        total = float(w.sum())
+        no_update = bool(total < 1e-9)
+        share = np.zeros_like(w) if no_update else w / total
+        pres = np.ones(excess.shape[0], dtype=bool) if present is None else np.asarray(present, dtype=bool)
+        self._append({
+            "round": int(round), "w": w, "share": share, "no_update": no_update,
+            "excess": excess, "gains": np.asarray(gains, dtype=float), "se": np.asarray(se, dtype=float),
+            "predicted": np.asarray(mix.predicted, dtype=float), "loo": np.asarray(loo, dtype=float),
+            "note": mix.note, "proposer_norms": np.asarray(proposer_norms, dtype=float),
+            "present": pres,
+        })
+
+    def set_realised(self, round, realised) -> None:
+        self._append({"round": int(round), "realised": np.asarray(realised, dtype=float)})
+
+
+def read_audit(path) -> list[dict]:
+    merged: dict[int, dict] = {}
+    for line in Path(path).read_text().splitlines():
+        if not line.strip():
+            continue
+        rec = json.loads(line)
+        merged.setdefault(rec["round"], {}).update(rec)
+    return [merged[r] for r in sorted(merged)]
+
+
+def recompute_w(record: dict, cfg) -> np.ndarray:
+    if cfg.arm not in ("referee", "referee_trainers_only"):
+        raise ValueError(f"cannot replay arm {cfg.arm!r}")
+    excess = np.asarray(record["excess"], dtype=float)
+    gains = np.asarray(record["gains"], dtype=float)
+    se = np.asarray(record["se"], dtype=float)
+    present = np.asarray(record.get("present", [True] * len(excess)), dtype=bool)
+    if cfg.arm == "referee_trainers_only":
+        m = cfg.n_trainers
+        excess, gains, se, present = excess[:m], gains[:m], se[:m], present[:m]
+    return solve_mix(excess, gains, se, lam=cfg.lam, tail_frac=cfg.tail_frac,
+                     se_cut=cfg.se_cut, present=present).w
