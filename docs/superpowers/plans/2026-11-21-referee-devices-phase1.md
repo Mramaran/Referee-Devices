@@ -251,7 +251,7 @@ def test_rescale_zero_norm_stays_zero():
 ```python
 def test_helpful_proposal_scores_positive(tiny_model, make_batch, label_ids):
     b0 = get_b(tiny_model).clone(); batch = make_batch(32, 0)
-    good = train_proposal(tiny_model, b0, [batch] * 30, 30, 1e-2, label_ids)
+    good = train_proposal(tiny_model, b0, [batch] * 30, 30, 1e-3, label_ids)
     row = score_proposals(tiny_model, b0, [good, -good], batch, label_ids)
     assert row.gains[0] > 0 > row.gains[1] and (row.se > 0).all()
 
