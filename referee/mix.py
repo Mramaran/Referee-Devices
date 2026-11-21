@@ -1,0 +1,106 @@
+"""The mixing program: choose proposal weights that protect the worst-off devices."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import numpy as np
+from scipy.optimize import linprog
+
+
+@dataclass
+class MixResult:
+    w: np.ndarray          # float64, length K
+    predicted: np.ndarray  # float64, length N; w . gains[i] for present kept rows, NaN otherwise
+    objective: float       # full objective value at the solution, NaN when no LP was solved
+    used_rows: np.ndarray  # int, row indices that entered the LP
+    note: str
+
+
+def _result(w, n_rows, note, objective=np.nan, used_rows=None, predicted=None) -> MixResult:
+    return MixResult(
+        w=np.asarray(w, dtype=np.float64),
+        predicted=np.full(n_rows, np.nan) if predicted is None else predicted,
+        objective=float(objective),
+        used_rows=np.array([], dtype=int) if used_rows is None else used_rows,
+        note=note,
+    )
+
+
+def solve_mix(excess: np.ndarray, gains: np.ndarray, se: np.ndarray, lam: float = 1.0,
+              tail_frac: float = 0.25, se_cut: float = 1.0,
+              present: np.ndarray | None = None) -> MixResult:
+    """Solve for mixing weights ``w`` over K proposals scored by N devices.
+
+    With ``c = gains - se_cut * se`` and ``p_i = excess_i - sum_k w_k c_ik`` over the n rows
+    used, minimise ``t + (1/(tail_frac n)) sum_i u_i + lam (1/n) sum_i p_i`` subject to
+    ``u_i >= p_i - t``, ``u_i >= 0``, ``w >= 0``, ``sum(w) <= 1``.
+
+    Rows, in order: a present row with any non-finite gain, se or excess is dropped; an
+    absent row takes, per proposal, the minimum ``c`` over the remaining present rows and
+    keeps its own ``excess`` (dropped if that is non-finite); with no present row left the
+    result is ``w = 0``. Absent rows' gains and se are never read.
+    """
+    gains = np.asarray(gains, dtype=np.float64)
+    se = np.asarray(se, dtype=np.float64)
+    excess = np.asarray(excess, dtype=np.float64).reshape(-1)
+    if gains.ndim != 2 or se.shape != gains.shape:
+        raise ValueError(f"gains and se must be equal N x K arrays, got {gains.shape} and {se.shape}")
+    n_rows, k = gains.shape
+    if excess.shape[0] != n_rows:
+        raise ValueError(f"excess has length {excess.shape[0]}, expected {n_rows}")
+    if not 0 < tail_frac <= 1:
+        raise ValueError(f"tail_frac must be in (0, 1], got {tail_frac}")
+    present = np.ones(n_rows, dtype=bool) if present is None else np.asarray(present, dtype=bool)
+    if present.shape != (n_rows,):
+        raise ValueError(f"present has shape {present.shape}, expected ({n_rows},)")
+
+    if k == 0:
+        return _result(np.zeros(0), n_rows, "no proposals")
+
+    notes = []
+    finite = np.isfinite(gains).all(axis=1) & np.isfinite(se).all(axis=1) & np.isfinite(excess)
+    kept = present & finite
+    dropped = np.flatnonzero(present & ~finite)
+    if dropped.size:
+        notes.append(f"dropped non-finite rows: {dropped.tolist()}")
+    if not kept.any():
+        notes.append("no referees present")
+        return _result(np.zeros(k), n_rows, "; ".join(notes))
+
+    c_present = gains[kept] - se_cut * se[kept]
+    fill = c_present.min(axis=0)
+    absent = ~present
+    absent_bad = np.flatnonzero(absent & ~np.isfinite(excess))
+    if absent_bad.size:
+        notes.append(f"dropped absent rows with non-finite excess: {absent_bad.tolist()}")
+    filled = absent & np.isfinite(excess)
+
+    used = np.flatnonzero(kept | filled)
+    c = np.empty((used.size, k))
+    for j, i in enumerate(used):
+        c[j] = gains[i] - se_cut * se[i] if kept[i] else fill
+    e = excess[used]
+    n = used.size
+
+    # x = [w (k), t (1), u (n)]; the constant lam/n * sum(e) is added back after solving.
+    cost = np.concatenate([-(lam / n) * c.sum(axis=0), [1.0], np.full(n, 1.0 / (tail_frac * n))])
+    a_ub = np.zeros((n + 1, k + 1 + n))
+    a_ub[:n, :k] = -c
+    a_ub[:n, k] = -1.0
+    a_ub[:n, k + 1:] = -np.eye(n)
+    a_ub[n, :k] = 1.0
+    b_ub = np.concatenate([-e, [1.0]])
+    bounds = [(0, None)] * k + [(None, None)] + [(0, None)] * n
+    res = linprog(cost, A_ub=a_ub, b_ub=b_ub, bounds=bounds, method="highs")
+    if not res.success:
+        notes.append(f"solver failed: {res.message}")
+        return _result(np.zeros(k), n_rows, "; ".join(notes), used_rows=used)
+
+    w = np.clip(res.x[:k], 0.0, None)
+    if w.sum() > 1:
+        w = w / w.sum()
+    predicted = np.full(n_rows, np.nan)
+    predicted[kept] = gains[kept] @ w
+    objective = res.fun + (lam / n) * e.sum()
+    return _result(w, n_rows, "; ".join(notes), objective=objective, used_rows=used,
+                   predicted=predicted)
