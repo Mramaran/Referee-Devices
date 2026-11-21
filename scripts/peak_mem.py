@@ -6,8 +6,6 @@ Prints PEAK_RSS_MB=<n> and SECONDS=<s>.
 """
 import os
 
-os.environ["CUDA_VISIBLE_DEVICES"] = ""  # must precede the torch import
-
 import argparse  # noqa: E402
 import resource  # noqa: E402
 import sys  # noqa: E402
@@ -46,6 +44,7 @@ def main(argv=None) -> None:
     model = build_model("fp32", "cpu", a_seed=0)
     vocab = model.get_input_embeddings().num_embeddings
     b0 = get_b(model)
+    print(f"BASELINE_RSS_MB={resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024:.0f}")
     t0 = time.perf_counter()
     if args.mode == "train":
         batches = [_batch(torch, TRAIN_BATCH, vocab) for _ in range(args.steps)]
@@ -59,4 +58,5 @@ def main(argv=None) -> None:
 
 
 if __name__ == "__main__":
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # before main() imports torch
     main()

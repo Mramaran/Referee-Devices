@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 import sys
 import time
 from pathlib import Path
@@ -38,7 +37,13 @@ def agreement(rows_a: list[ScoreRow], rows_b: list[ScoreRow]) -> dict:
         if len(ga) < 2 or np.ptp(ga) == 0 or np.ptp(gb) == 0:
             continue
         ra, rb = rankdata(ga), rankdata(gb)
-        corrs.append(float(np.corrcoef(ra, rb)[0, 1]))
+        if np.array_equal(ra, rb):
+            c = 1.0
+        elif np.array_equal(ra, len(ra) + 1 - rb):
+            c = -1.0
+        else:
+            c = float(np.clip(np.corrcoef(ra, rb)[0, 1], -1.0, 1.0))
+        corrs.append(c)
     mean_diff = float(np.concatenate(diffs).mean()) if diffs else 0.0
     mean_gain = float(np.concatenate(gains_a).mean()) if gains_a else 0.0
     mean_se = float(np.concatenate(ses).mean()) if ses else float("nan")
@@ -80,19 +85,21 @@ def main(argv=None) -> dict:
 
     from referee.config import RunConfig
     from referee.engine import _steps, build_devices, collate
-    from referee.model import build_model, get_b
+    from referee.model import get_b
     from referee.propose import rescale_to_median, train_proposal
     from referee.score import score_proposals
 
     cfg = RunConfig(name="agreement", seed=args.seed, n_trainers=4, n_infer_only=1,
                     rounds=args.rounds, score_batch=args.score_batch)
+    assert cfg.infer_quant == "4bit"
     torch.manual_seed(cfg.seed)
     devices = build_devices(cfg)
     label_ids, pad_id = devices[0].label_ids, devices[0].pad_token_id
     scorers = {"fp32_gpu": devices[0].model,
-               "4bit": build_model("4bit", "cuda", a_seed=cfg.seed),
+               "4bit": devices[cfg.n_trainers].model,
                "cpu": build_model("fp32", "cpu", a_seed=cfg.seed)}
     rows = {k: [] for k in scorers}
+    raw_rows = {k: [] for k in scorers}  # [round][batch] -> {base_loss, gains, se}
     secs = {k: 0.0 for k in scorers}
     n_pass = {k: 0 for k in scorers}
 
@@ -113,6 +120,10 @@ def main(argv=None) -> dict:
         scored = rescale_to_median(raw)
         for name, model in scorers.items():
             dev = next(model.parameters()).device
+            raw_rows[name].append([])
+            if r == 0:  # untimed warm-up pass
+                wb = {k: v.to(dev) for k, v in batches[0].items()}
+                score_proposals(model, b_global, scored, wb, label_ids, own_idx=None)
             for batch in batches:
                 bt = {k: v.to(dev) for k, v in batch.items()}
                 if dev.type == "cuda":
@@ -122,6 +133,10 @@ def main(argv=None) -> dict:
                 if dev.type == "cuda":
                     torch.cuda.synchronize()
                 secs[name] += time.perf_counter() - t0
+                row = rows[name][-1]
+                raw_rows[name][-1].append({"base_loss": float(row.base_loss),
+                                           "gains": [float(x) for x in row.gains],
+                                           "se": [float(x) for x in row.se]})
                 n_pass[name] += 1
         b_global = b_global + torch.stack(scored).mean(0)
         print(f"round {r + 1}/{cfg.rounds} done", flush=True)
@@ -132,6 +147,7 @@ def main(argv=None) -> dict:
     result = {"seed": cfg.seed, "rounds": cfg.rounds, "score_batch": cfg.score_batch,
               "n_batches": args.n_batches, "pairs": pairs,
               "seconds_per_scoring_pass": {k: secs[k] / max(n_pass[k], 1) for k in secs},
+              "rows": raw_rows,
               "decision": decide(pairs["fp32_gpu_vs_4bit"])}
     for name, a in pairs.items():
         print(f"{name:18s} spearman={a['spearman']:.3f} ratio={a['ratio']:.3f} "

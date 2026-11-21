@@ -68,10 +68,25 @@ def test_ratio_zero_gain_cases():
 
 
 @pytest.mark.parametrize("seed", ["5", "100"])
-def test_seed_guard_refuses_reserved(seed):
+def test_seed_guard_refuses_reserved(seed, capsys, monkeypatch):
+    import torch
+
+    def boom():
+        raise AssertionError("CUDA checked before seed guard")
+
+    monkeypatch.setattr(torch.cuda, "is_available", boom)
     with pytest.raises(SystemExit) as e:
         _ac.main(["--seed", seed])
     assert e.value.code != 0
+    assert "reserved" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("k", [2, 3, 4, 5])
+def test_exact_one_and_minus_one(k):
+    g = np.arange(k, dtype=float) * 0.1
+    mk = lambda v: [ScoreRow(1.0, v, np.full(k, 0.05))]
+    assert agreement(mk(g), mk(g))["spearman"] == 1.0
+    assert agreement(mk(g), mk(g[::-1].copy()))["spearman"] == -1.0
 
 
 def test_decision_rule():
@@ -81,7 +96,11 @@ def test_decision_rule():
 
 
 def test_peak_mem_parses_mode_without_running():
+    import os
+
+    before = os.environ.get("CUDA_VISIBLE_DEVICES")
     pm = _load_script("peak_mem")
+    assert os.environ.get("CUDA_VISIBLE_DEVICES") == before
     assert pm.parse_args(["train"]).mode == "train"
     assert pm.parse_args(["score", "--steps", "3"]).steps == 3
     with pytest.raises(SystemExit):
