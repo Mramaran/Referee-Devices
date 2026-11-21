@@ -1,0 +1,137 @@
+"""Flower ClientApp: one federated device (trainer or inference-only referee).
+
+Handlers (see ``payload`` for the wire format):
+
+* ``@app.train()``  = Propose. A trainer runs ``train_proposal`` from the received global
+  B on the row indices the server drew; an inference-only device replies with an empty
+  update and ``num-examples = 0``.
+* ``@app.evaluate()`` = Score. Every device scores the median-rescaled proposals on its
+  validation batch with ``score_proposals`` and replies with the ScoreRow.
+* ``@app.query("hello")`` reports which device this node is and its split sizes.
+* ``@app.query("realised")`` reports the validation-batch loss at the mixed B.
+
+Which device a node is comes from ``context.node_config["device-idx"]`` (SuperNode flag
+``--node-config "device-idx=4"``); ``node_config["infer-quant"]`` optionally overrides the
+inference-only model's quantisation on that node (e.g. ``"fp32"`` on a CPU-only laptop).
+Every reply also carries ``compute-seconds`` (the step itself), ``setup-seconds``
+(building the device) and ``peak-rss-mb`` (this process's peak resident memory).
+"""
+from __future__ import annotations
+
+import json
+import resource
+import sys
+import time
+from typing import Callable
+
+import numpy as np
+import torch
+from flwr.app import ArrayRecord, ConfigRecord, Context, Message, RecordDict
+from flwr.clientapp import ClientApp
+
+from referee.config import RunConfig
+from referee.engine import (Device, build_node_device, device_loss_at, device_propose,
+                            device_score)
+from referee.flower_app.payload import (NODE_IDX_KEY, NODE_QUANT_KEY, array_to_vec, metrics,
+                                        record_cfg, record_vectors, score_row_record,
+                                        vec_to_array)
+
+DeviceProvider = Callable[[RunConfig, Context], Device]
+
+
+def peak_rss_mb() -> float:
+    kb = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    return kb / (1024.0 * 1024.0) if sys.platform == "darwin" else kb / 1024.0
+
+
+def _stats(setup: float, compute: float) -> dict:
+    return {"setup-seconds": setup, "compute-seconds": compute, "peak-rss-mb": peak_rss_mb()}
+
+
+def make_client_app(get_device: DeviceProvider) -> ClientApp:
+    """A ClientApp whose node's ``Device`` comes from ``get_device(cfg, context)``."""
+    app = ClientApp()
+
+    def _device(msg: Message, context: Context) -> tuple[RunConfig, Device, float]:
+        cfg = record_cfg(msg.content)
+        t0 = time.perf_counter()
+        d = get_device(cfg, context)
+        return cfg, d, time.perf_counter() - t0
+
+    @app.query("hello")
+    def hello(msg: Message, context: Context) -> Message:
+        _cfg, d, setup = _device(msg, context)
+        node = ConfigRecord({"device-idx": int(d.idx), "is-trainer": bool(d.is_trainer),
+                             "n-val": int(len(d.val)),
+                             "n-train": int(len(d.train)) if d.is_trainer else 0})
+        return Message(RecordDict({"node": node, "metrics": metrics(**_stats(setup, 0.0))}),
+                       reply_to=msg)
+
+    @app.train()
+    def train(msg: Message, context: Context) -> Message:
+        cfg, d, setup = _device(msg, context)
+        if not d.is_trainer:  # inference-only: no update
+            return Message(RecordDict({"update": ArrayRecord(),
+                                       "metrics": metrics(**{"num-examples": 0},
+                                                          **_stats(setup, 0.0))}),
+                           reply_to=msg)
+        t0 = time.perf_counter()
+        b = array_to_vec(msg.content["global"]["b"])
+        train_idx = list(msg.content["draw"]["train-idx"].numpy())
+        delta = device_propose(d, b, train_idx, cfg)
+        compute = time.perf_counter() - t0
+        return Message(RecordDict({"update": ArrayRecord({"delta": vec_to_array(delta)}),
+                                   "metrics": metrics(**{"num-examples": d.n_train},
+                                                      **_stats(setup, compute))}),
+                       reply_to=msg)
+
+    @app.evaluate()
+    def score(msg: Message, context: Context) -> Message:
+        _cfg, d, setup = _device(msg, context)
+        t0 = time.perf_counter()
+        b = array_to_vec(msg.content["global"]["b"])
+        scored = record_vectors(msg.content["proposals"])
+        own = int(msg.content["own"]["own-idx"])
+        val_idx = msg.content["draw"]["val-idx"].numpy()
+        row = device_score(d, b, scored, val_idx, own if own >= 0 else None)
+        compute = time.perf_counter() - t0
+        return Message(RecordDict({"score": score_row_record(row),
+                                   "metrics": metrics(**_stats(setup, compute))}),
+                       reply_to=msg)
+
+    @app.query("realised")
+    def realised(msg: Message, context: Context) -> Message:
+        _cfg, d, setup = _device(msg, context)
+        t0 = time.perf_counter()
+        b_new = array_to_vec(msg.content["global"]["b"])
+        loss = device_loss_at(d, b_new, msg.content["draw"]["val-idx"].numpy())
+        compute = time.perf_counter() - t0
+        return Message(RecordDict({"metrics": metrics(loss=float(loss),
+                                                      **_stats(setup, compute))}),
+                       reply_to=msg)
+
+    return app
+
+
+# ---- deployment: one SuperNode per device, device built from its own node_config ----
+
+_NODE_CACHE: dict[tuple, Device] = {}
+
+
+def node_device(cfg: RunConfig, context: Context) -> Device:
+    """Build (once per process) the device named by ``context.node_config``."""
+    if NODE_IDX_KEY not in context.node_config:
+        raise ValueError(f"SuperNode has no {NODE_IDX_KEY!r} in its node_config; start it "
+                         f"with --node-config \"{NODE_IDX_KEY}=<0..{cfg.n_devices - 1}>\"")
+    idx = int(context.node_config[NODE_IDX_KEY])
+    quant = context.node_config.get(NODE_QUANT_KEY) or None
+    key = (json.dumps(cfg.__dict__, sort_keys=True), idx, quant)
+    if key not in _NODE_CACHE:
+        _NODE_CACHE.clear()
+        torch.manual_seed(cfg.seed)
+        np.random.seed(cfg.seed)
+        _NODE_CACHE[key] = build_node_device(cfg, idx, None, None if quant is None else str(quant))
+    return _NODE_CACHE[key]
+
+
+app = make_client_app(node_device)

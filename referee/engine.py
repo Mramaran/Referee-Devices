@@ -83,34 +83,72 @@ def build_devices(cfg: RunConfig, base_factory=None) -> list[Device]:
     return _setup(cfg, base_factory)[0]
 
 
-def _setup(cfg: RunConfig, base_factory=None):
-    if base_factory is not None and cfg.infer_quant != "fp32":
+def _check_quant(quant: str, base_factory) -> None:
+    if base_factory is not None and quant != "fp32":
         raise ValueError(
-            f"infer_quant={cfg.infer_quant!r} is not supported with a base_factory; use 'fp32'")
+            f"infer_quant={quant!r} is not supported with a base_factory; use 'fp32'")
+
+
+def _load_partition(cfg: RunConfig, base_factory=None):
+    """(factory, training set, per-device row indices); deterministic in ``cfg``."""
     factory = base_factory if base_factory is not None else _RealFactory()
-    device = _device_for(base_factory)
     train_ds, _test_ds = factory.data(cfg)  # official test set unused in Phase 1
     labels = np.asarray(train_ds["label"])
     parts = partition(labels, cfg.n_devices, cfg.dirichlet_alpha, cfg.big_share, cfg.seed)
+    return factory, train_ds, parts
+
+
+def _make_device(cfg: RunConfig, i: int, train_ds, part, model, factory) -> Device:
+    split = split_device(part, cfg.seed + i)
+    trainer = i < cfg.n_trainers
+    tr = train_ds.select(split["train"].tolist())
+    return Device(
+        idx=i, is_trainer=trainer, model=model,
+        train=tr if trainer else None,
+        val=train_ds.select(split["val"].tolist()),
+        test=train_ds.select(split["test"].tolist()),
+        n_train=len(tr), label_ids=list(factory.label_ids),
+        pad_token_id=int(factory.pad_token_id),
+    )
+
+
+def _setup(cfg: RunConfig, base_factory=None):
+    _check_quant(cfg.infer_quant, base_factory)
+    device = _device_for(base_factory)
+    factory, train_ds, parts = _load_partition(cfg, base_factory)
 
     fp32_model = _make_model(factory, "fp32", device, cfg.seed)
     infer_model = (_make_model(factory, cfg.infer_quant, device, cfg.seed)
                    if cfg.n_infer_only > 0 else None)
 
-    label_ids, pad_id = list(factory.label_ids), int(factory.pad_token_id)
-    devices = []
-    for i, idx in enumerate(parts):
-        split = split_device(idx, cfg.seed + i)
-        trainer = i < cfg.n_trainers
-        tr = train_ds.select(split["train"].tolist())
-        devices.append(Device(
-            idx=i, is_trainer=trainer, model=fp32_model if trainer else infer_model,
-            train=tr if trainer else None,
-            val=train_ds.select(split["val"].tolist()),
-            test=train_ds.select(split["test"].tolist()),
-            n_train=len(tr), label_ids=label_ids, pad_token_id=pad_id,
-        ))
+    devices = [_make_device(cfg, i, train_ds, idx, fp32_model if i < cfg.n_trainers else infer_model,
+                            factory)
+               for i, idx in enumerate(parts)]
     return devices, fp32_model
+
+
+def build_node_device(cfg: RunConfig, idx: int, base_factory=None,
+                      infer_quant: str | None = None) -> Device:
+    """Device ``idx`` alone, with its own model, as one federated node builds it.
+
+    Same data split as ``build_devices(cfg)[idx]``; the model is fp32 for a trainer and
+    ``infer_quant`` (default ``cfg.infer_quant``) for an inference-only device.
+    """
+    if not 0 <= idx < cfg.n_devices:
+        raise ValueError(f"device idx {idx} out of range for {cfg.n_devices} devices")
+    quant = "fp32" if idx < cfg.n_trainers else (infer_quant or cfg.infer_quant)
+    _check_quant(quant, base_factory)
+    factory, train_ds, parts = _load_partition(cfg, base_factory)
+    model = _make_model(factory, quant, _device_for(base_factory), cfg.seed)
+    return _make_device(cfg, idx, train_ds, parts[idx], model, factory)
+
+
+def build_server_eval(cfg: RunConfig, base_factory=None):
+    """(fp32 model, per-device test batches, label ids) for the engine's test metrics."""
+    factory, train_ds, parts = _load_partition(cfg, base_factory)
+    model = _make_model(factory, "fp32", _device_for(base_factory), cfg.seed)
+    devices = [_make_device(cfg, i, train_ds, idx, model, factory) for i, idx in enumerate(parts)]
+    return model, _test_batches(devices, cfg, int(factory.pad_token_id)), list(factory.label_ids)
 
 
 def _steps(cfg: RunConfig, i: int) -> int:
@@ -129,66 +167,77 @@ def _mean_loss(model, b: torch.Tensor, batch: dict, label_ids) -> float:
         return float(label_loss(model, batch, label_ids).double().mean().item())
 
 
-def run_round(r: int, devices: list[Device], b_global: torch.Tensor, excess_state: np.ndarray,
-              cfg: RunConfig, audit: AuditLog, rng: np.random.Generator) -> torch.Tensor:
-    """Run round ``r`` and return the new ``b_global``.
+# ---- per-round steps, shared by run_round and the Flower app (referee.flower_app) ----
 
-    ``excess_state`` holds each device's reference loss; NaN entries are filled in place
-    with this round's base loss (so on the first round excess is 0).
+def draw_round(rng: np.random.Generator, cfg: RunConfig, n_val: list[int],
+               n_train: list[int | None]) -> tuple[list[np.ndarray], dict[int, list[np.ndarray]]]:
+    """All of a round's random row indices, in the engine's fixed draw order.
+
+    First one validation batch per device (device order), then ``_steps`` training
+    batches for every trainer (``n_train[i] is not None``), trainer by trainer. Returns
+    ``(val_idx per device, {trainer idx: [batch indices per step]})``.
     """
-    label_ids, pad_token_id = devices[0].label_ids, devices[0].pad_token_id
-    if label_ids is None:
-        raise ValueError("devices carry no label_ids; build them with build_devices")
-    n = len(devices)
-    b_global = b_global.detach().float().cpu()
-
-    # 1. one validation batch per device (seeded, fixed device order)
-    val_batches = [collate(d.val, _draw(rng, len(d.val), cfg.score_batch), pad_token_id)
-                   for d in devices]
-
-    # 2. local proposals from every trainer
-    raw, owner = [], []
-    notes = []
-    for d in devices:
-        if not d.is_trainer:
+    val_idx = [_draw(rng, n, cfg.score_batch) for n in n_val]
+    train_idx: dict[int, list[np.ndarray]] = {}
+    for i, n in enumerate(n_train):
+        if n is None:
             continue
-        steps = _steps(cfg, d.idx)
-        batches = [collate(d.train, _draw(rng, len(d.train), cfg.train_batch), pad_token_id)
-                   for _ in range(steps)]
-        delta = train_proposal(d.model, b_global, batches, steps, cfg.lr, label_ids)
-        # 3. a non-finite proposal counts as absent
-        if not torch.isfinite(delta).all():
-            notes.append(f"dropped non-finite proposal from device {d.idx}")
-            continue
-        raw.append(delta)
-        owner.append(d.idx)
-    k = len(raw)
+        train_idx[i] = [_draw(rng, n, cfg.train_batch) for _ in range(_steps(cfg, i))]
+    return val_idx, train_idx
 
-    # 4. every device scores the median-rescaled proposals on its own validation batch
-    scored = rescale_to_median(raw) if k else []
-    rows: list[ScoreRow] = []
-    for d, batch in zip(devices, val_batches):
-        own = owner.index(d.idx) if d.idx in owner else None
-        rows.append(score_proposals(d.model, b_global, scored, batch, label_ids, own_idx=own))
-    gains = np.array([row.gains for row in rows], dtype=np.float64).reshape(n, k)
-    se = np.array([row.se for row in rows], dtype=np.float64).reshape(n, k)
+
+def device_propose(d: Device, b_global: torch.Tensor, train_idx: list[np.ndarray],
+                   cfg: RunConfig) -> torch.Tensor:
+    """Device side of Propose: ``len(train_idx)`` local steps from ``b_global``."""
+    batches = [collate(d.train, ix, d.pad_token_id) for ix in train_idx]
+    return train_proposal(d.model, b_global, batches, len(train_idx), cfg.lr, d.label_ids)
+
+
+def device_score(d: Device, b_global: torch.Tensor, scored: list[torch.Tensor],
+                 val_idx: np.ndarray, own_idx: int | None) -> ScoreRow:
+    """Device side of Score: paired gains of ``scored`` on the device's validation batch."""
+    batch = collate(d.val, val_idx, d.pad_token_id)
+    return score_proposals(d.model, b_global, scored, batch, d.label_ids, own_idx=own_idx)
+
+
+def device_loss_at(d: Device, b: torch.Tensor, val_idx: np.ndarray) -> float:
+    """Mean validation-batch loss at ``b`` (used for the realised gain)."""
+    return _mean_loss(d.model, b, collate(d.val, val_idx, d.pad_token_id), d.label_ids)
+
+
+def server_mix(r: int, rows: list[ScoreRow | None], raw: list[torch.Tensor], owner: list[int],
+               n_examples: list[int], excess_state: np.ndarray, cfg: RunConfig,
+               audit: AuditLog, b_global: torch.Tensor, notes: list[str] = ()) -> torch.Tensor:
+    """Server side of a round: excess, mix, leave-one-out, audit record; returns new B.
+
+    ``rows[i] is None`` marks device i absent this round (never the case in the
+    in-process engine). ``excess_state`` NaN entries of present devices are filled in
+    place with this round's base loss.
+    """
+    n, k = len(rows), len(raw)
+    present = np.array([row is not None for row in rows], dtype=bool)
+    gains = np.full((n, k), np.nan)
+    se = np.full((n, k), np.nan)
+    base = np.full(n, np.nan)
+    for i, row in enumerate(rows):
+        if row is not None:
+            gains[i] = np.asarray(row.gains, dtype=np.float64).reshape(k)
+            se[i] = np.asarray(row.se, dtype=np.float64).reshape(k)
+            base[i] = row.base_loss
 
     # 5. excess loss relative to each device's first-round base loss
-    base = np.array([row.base_loss for row in rows], dtype=np.float64)
-    unset = np.isnan(excess_state)
+    unset = np.isnan(excess_state) & present
     excess_state[unset] = base[unset]
     excess = base - excess_state
 
     # 6-7. mix and leave-one-out influence
-    present = np.ones(n, dtype=bool)
     if k == 0:
         update = torch.zeros_like(b_global)
         mix = MixResult(w=np.zeros(0), predicted=np.full(n, np.nan), objective=float("nan"),
                         used_rows=np.array([], dtype=int), note="no proposals")
         loo = np.zeros(n)
     else:
-        n_examples = [devices[i].n_train for i in owner]
-        update, mix = aggregate(cfg.arm, raw, n_examples, rows, excess, cfg.n_trainers, cfg)
+        update, mix = aggregate(cfg.arm, raw, list(n_examples), rows, excess, cfg.n_trainers, cfg)
         if cfg.arm == "referee":
             loo = leave_one_out(excess, gains, se, cfg, present)
         elif cfg.arm == "referee_trainers_only":
@@ -207,10 +256,50 @@ def run_round(r: int, devices: list[Device], b_global: torch.Tensor, excess_stat
     # 8. full N-row audit record
     audit.write(r, mix, excess, gains, se, loo,
                 proposer_norms=[float(x.norm()) for x in raw], present=present.tolist())
+    return b_new
+
+
+def run_round(r: int, devices: list[Device], b_global: torch.Tensor, excess_state: np.ndarray,
+              cfg: RunConfig, audit: AuditLog, rng: np.random.Generator) -> torch.Tensor:
+    """Run round ``r`` and return the new ``b_global``.
+
+    ``excess_state`` holds each device's reference loss; NaN entries are filled in place
+    with this round's base loss (so on the first round excess is 0).
+    """
+    if devices[0].label_ids is None:
+        raise ValueError("devices carry no label_ids; build them with build_devices")
+    b_global = b_global.detach().float().cpu()
+
+    # 1. every random draw of the round (seeded, fixed device order)
+    val_idx, train_idx = draw_round(rng, cfg, [len(d.val) for d in devices],
+                                    [len(d.train) if d.is_trainer else None for d in devices])
+
+    # 2. local proposals from every trainer
+    raw, owner, notes = [], [], []
+    for d in devices:
+        if not d.is_trainer:
+            continue
+        delta = device_propose(d, b_global, train_idx[d.idx], cfg)
+        # 3. a non-finite proposal counts as absent
+        if not torch.isfinite(delta).all():
+            notes.append(f"dropped non-finite proposal from device {d.idx}")
+            continue
+        raw.append(delta)
+        owner.append(d.idx)
+
+    # 4. every device scores the median-rescaled proposals on its own validation batch
+    scored = rescale_to_median(raw) if raw else []
+    rows = [device_score(d, b_global, scored, val_idx[i],
+                         owner.index(d.idx) if d.idx in owner else None)
+            for i, d in enumerate(devices)]
+
+    # 5-8. excess, mix, leave-one-out, audit
+    b_new = server_mix(r, rows, raw, owner, [devices[i].n_train for i in owner], excess_state,
+                       cfg, audit, b_global, notes)
 
     # 9. realised gain: the same validation batch re-evaluated at the new B
-    realised = np.array([row.base_loss - _mean_loss(d.model, b_new, batch, label_ids)
-                         for d, row, batch in zip(devices, rows, val_batches)])
+    realised = np.array([row.base_loss - device_loss_at(d, b_new, val_idx[i])
+                         for i, (d, row) in enumerate(zip(devices, rows))])
     audit.set_realised(r, realised)
     return b_new
 
@@ -241,18 +330,37 @@ def _evaluate(model, b, test_batches, label_ids) -> tuple[list[float], list[floa
     return losses, accs
 
 
-def run(cfg: RunConfig, base_factory=None) -> Path:
-    """Run ``cfg.rounds`` rounds and write config.json, metrics.jsonl and audit.jsonl."""
+def seed_all(cfg: RunConfig) -> np.random.Generator:
+    """Seed Python, NumPy and torch from ``cfg.seed``; return the round-draw generator."""
     random.seed(cfg.seed)
     np.random.seed(cfg.seed)
     torch.manual_seed(cfg.seed)
-    rng = np.random.default_rng(cfg.seed)
+    return np.random.default_rng(cfg.seed)
 
+
+def prepare_run_dir(cfg: RunConfig) -> Path:
+    """Create ``out_dir/name``, drop stale logs and write config.json."""
     d = Path(cfg.out_dir) / cfg.name
     d.mkdir(parents=True, exist_ok=True)
     for stale in ("metrics.jsonl", "audit.jsonl"):
         (d / stale).unlink(missing_ok=True)
     cfg.to_json(d / "config.json")
+    return d
+
+
+def log_metrics(d: Path, r: int, model, b: torch.Tensor, test_batches, label_ids,
+                seconds: float) -> None:
+    """Append round ``r``'s per-device test loss/accuracy at ``b`` to metrics.jsonl."""
+    loss, acc = _evaluate(model, b, test_batches, label_ids)
+    with open(Path(d) / "metrics.jsonl", "a") as f:
+        f.write(json.dumps({"round": r, "test_loss": loss, "test_acc": acc,
+                            "seconds": seconds}) + "\n")
+
+
+def run(cfg: RunConfig, base_factory=None) -> Path:
+    """Run ``cfg.rounds`` rounds and write config.json, metrics.jsonl and audit.jsonl."""
+    rng = seed_all(cfg)
+    d = prepare_run_dir(cfg)
 
     devices, fp32_model = _setup(cfg, base_factory)
     label_ids = devices[0].label_ids
@@ -261,17 +369,11 @@ def run(cfg: RunConfig, base_factory=None) -> Path:
     b = get_b(fp32_model)  # b_0 (all zeros: PEFT initialises lora_B to zero)
     excess_state = np.full(len(devices), np.nan)
 
-    def log(r: int, seconds: float) -> None:
-        loss, acc = _evaluate(fp32_model, b, test_batches, label_ids)
-        with open(d / "metrics.jsonl", "a") as f:
-            f.write(json.dumps({"round": r, "test_loss": loss, "test_acc": acc,
-                                "seconds": seconds}) + "\n")
-
-    log(0, 0.0)
+    log_metrics(d, 0, fp32_model, b, test_batches, label_ids, 0.0)
     for r in range(1, cfg.rounds + 1):
         t0 = time.perf_counter()
         b = run_round(r, devices, b, excess_state, cfg, audit, rng)
         # seconds covers the protocol round only (propose, score, mix, audit, realised),
         # not the test-set evaluation below.
-        log(r, time.perf_counter() - t0)
+        log_metrics(d, r, fp32_model, b, test_batches, label_ids, time.perf_counter() - t0)
     return d

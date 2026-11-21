@@ -5,6 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "referee"
 version = "0.1.0"
+description = "Referee Devices: inference-only devices score and mix federated LoRA updates"
 requires-python = ">=3.11"
 dependencies = [
     "torch",
@@ -14,7 +15,7 @@ dependencies = [
     "bitsandbytes",
     "scipy",
     "numpy",
-    "flwr",
+    "flwr==1.44.0",
     "matplotlib",
 ]
 
@@ -26,3 +27,25 @@ include = ["referee*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+# Flower app (flwr 1.44): `flwr run . <superlink-connection>`; see scripts/flower_demo.md
+[tool.flwr.app]
+publisher = "referee"
+fab-include = ["referee/**/*.py"]
+
+[tool.flwr.app.components]
+serverapp = "referee.flower_app.server_app:app"
+clientapp = "referee.flower_app.client:app"
+
+[tool.flwr.app.config]
+name = "flower-mv5"
+seed = 200
+arm = "referee"
+n-trainers = 2
+n-infer-only = 3
+rounds = 30
+infer-quant = "4bit"
+local-steps = ""
+out-dir = "runs"
+timeout = 3600.0
+wait-for-nodes = 600.0
