@@ -26,9 +26,11 @@ SuperNode, once the SuperLink notices) becomes a NODE_UNAVAILABLE error reply at
 instead of a wait of ``timeout`` seconds; messages carry ``ttl = timeout`` so stale
 instructions expire. A restarted SuperNode registers with a new node id: before every
 round, any unknown node id is sent hello (with b_0) and, if its split hash, token
-fingerprint, role and sizes match and the device's previous node is offline, it takes
-that device over from this round on (noted in the audit; a node claiming a device whose
-node is still online is ignored).
+fingerprint, role, sizes, effective quant and torch device match and the device's
+previous node is offline, it takes that device over from this round on (noted in the
+audit). A node whose hello fails, is malformed, mismatches or claims a device whose node
+is still online is refused once with a note and never helloed again; only a node that
+did not answer is retried.
 """
 from __future__ import annotations
 
@@ -41,6 +43,7 @@ from pathlib import Path
 import numpy as np
 import torch
 from flwr.app import ArrayRecord, ConfigRecord, Message, MetricRecord, RecordDict
+from flwr.common.constant import ErrorCode
 from flwr.serverapp import Grid
 from flwr.serverapp.strategy import Result, Strategy
 from flwr.serverapp.strategy.strategy_utils import send_and_receive
@@ -256,7 +259,14 @@ class RefereeStrategy(Strategy):
 
     def admit_new_nodes(self, grid: Grid, server_round: int) -> list[str]:
         """Hello every unknown node id (e.g. a restarted SuperNode) and let it take over its
-        device if it matches and the device's previous node is offline. Returns notes."""
+        device if it matches and the device's previous node is offline. Returns notes.
+
+        One attempt per node: a node whose hello reply is an error (its ClientApp failed),
+        is malformed, does not match its device (data, role, sizes, or the effective quant
+        and torch device the device ran with so far) or claims a device whose node is
+        still online goes into the rejected set with a note and is not helloed again. Only
+        a node that did not answer (no reply within ``timeout``, or it went offline:
+        NODE_UNAVAILABLE) is tried again before the next round."""
         notes: list[str] = []
         online = set(grid.get_node_ids())
         new = sorted(online - set(self.idx_of) - self._rejected)
@@ -265,34 +275,60 @@ class RefereeStrategy(Strategy):
         replies = self._send(grid, [self._msg_to(nid, HELLO, server_round, self._hello_content())
                                     for nid in new])
         joined: dict[int, Message] = {}
+        answered: set[int] = set()
+
+        def reject(nid: int, text: str) -> None:
+            self._rejected.add(nid)
+            self._problem(notes, text + "; not asked again")
+
         for rep in replies:
             nid = rep.metadata.src_node_id
+            answered.add(nid)
             if rep.has_error():
-                self._problem(notes, f"hello: new node {nid} failed ({rep.error.reason})")
+                if rep.error.code == ErrorCode.NODE_UNAVAILABLE:
+                    self._problem(notes, f"hello: new node {nid} went offline "
+                                         f"({rep.error.reason}); will retry if it returns")
+                else:
+                    reject(nid, f"hello: new node {nid} failed ({rep.error.reason})")
                 continue
             try:
                 h = self._parse_hello(rep)
             except (KeyError, ValueError, TypeError) as ex:
-                self._problem(notes, f"hello: malformed reply from new node {nid} ({ex!r})")
+                reject(nid, f"hello: malformed reply from new node {nid} ({ex!r})")
                 continue
-            reason = self._mismatch(h)
+            reason = self._mismatch(h) or self._setup_mismatch(h)
             if reason:
-                self._rejected.add(nid)
-                self._problem(notes, f"hello: node {nid} refused: {reason}")
+                reject(nid, f"hello: node {nid} refused: {reason}")
                 continue
             old = self.node_of.get(h["idx"])
             if old is not None and old in online:
-                self._problem(notes, f"hello: node {nid} claims device {h['idx']}, which node "
-                                     f"{old} still serves; ignored")
+                reject(nid, f"hello: node {nid} claims device {h['idx']}, which node {old} "
+                            "still serves; ignored")
                 continue
             self._register(h, nid, server_round)
             joined[h["idx"]] = rep
             notes.append(f"device {h['idx']} rejoined as node {nid}")
             log(INFO, "device %s rejoined as node %s", h["idx"], nid)
+        for nid in new:
+            if nid not in answered:
+                self._problem(notes, f"hello: new node {nid} did not answer within "
+                                     f"{self.timeout:g} s; will retry before the next round")
         if joined:
             self._node_stats(server_round, "hello", joined)
             self._write_nodes()
         return notes
+
+    def _setup_mismatch(self, h: dict) -> str | None:
+        """A rejoining node must run its device as before: same effective quant and torch
+        device (cuda/cpu), so the device's scores stay comparable across the run."""
+        prev = self.nodes.get(h["idx"])
+        if prev is None:
+            return None
+        for key in ("quant", "torch_device"):
+            if h[key] != prev[key]:
+                return (f"device {h['idx']} ran with {key}={prev[key]!r} but the rejoining node "
+                        f"reports {key}={h[key]!r}; restart it on the same hardware and config")
+        return None
 
     # ---- Propose ----
 

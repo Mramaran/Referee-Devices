@@ -35,6 +35,7 @@ class LocalGrid(Grid):
     strategy does not depend on arrival order. ``drop_node`` takes a node offline (it
     leaves ``get_node_ids`` and never answers again, like a crashed SuperNode) and
     ``add_node`` connects a new one (like a restarted SuperNode with a fresh node id).
+    Node ids in ``silent`` stay online but never answer (a hung node: replies time out).
     """
 
     def __init__(self, client_app: ClientApp, node_ids: dict[int, int],
@@ -49,6 +50,7 @@ class LocalGrid(Grid):
                          if reply_order_seed is not None else None)
         self._run = None
         self.offline: set[int] = set()
+        self.silent: set[int] = set()
 
     def drop_node(self, node_id: int) -> None:
         self.offline.add(node_id)
@@ -76,7 +78,7 @@ class LocalGrid(Grid):
         ids = []
         for msg in messages:
             msg.metadata.__dict__["_message_id"] = uuid.uuid4().hex
-            if msg.metadata.dst_node_id in self.offline:   # accepted, never answered
+            if msg.metadata.dst_node_id in self.offline | self.silent:   # never answered
                 ids.append(msg.metadata.message_id)
                 continue
             reply = self.client_app(msg, self.contexts[msg.metadata.dst_node_id])

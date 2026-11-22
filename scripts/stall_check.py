@@ -93,14 +93,18 @@ def tail_devices(run_dir, tail_frac: float) -> collections.Counter:
 
 
 def next_step(share: float, score_batch: int, sizes: dict, tails: collections.Counter,
-              agreement_min: int | None = None) -> str:
+              agreement_min: int | None = None, agreement_failed: bool = False) -> str:
     """What to do after a stall check at ``score_batch``. ``sizes``: seed -> val sizes;
     ``tails``: (seed, device) -> no-update rounds in which the device was in the worst-off
-    quarter."""
+    quarter; ``agreement_failed``: agreement records exist but none passed for 4bit."""
     if share <= THRESHOLD:
         freeze = max(score_batch, agreement_min) if agreement_min else score_batch
-        agree = (f"agreement-check minimum {agreement_min}" if agreement_min
-                 else "agreement-check minimum: none recorded yet in docs/midway/agreement_sb*.json")
+        if agreement_min:
+            agree = f"agreement-check minimum {agreement_min}"
+        elif agreement_failed:
+            agree = "agreement check never passed for 4bit: set infer_quant='8bit'"
+        else:
+            agree = "agreement-check minimum: none recorded yet in docs/midway/agreement_sb*.json"
         return (f"OK at score_batch={score_batch}: freeze score_batch = max(stall-check value "
                 f"{score_batch}, {agree}) = {freeze} in referee/config.py (if not already), commit, "
                 "then make the freeze commit")
@@ -170,7 +174,9 @@ def main(argv=None, base_factory=None):
     if ref:
         m = max(ref)
         records = pilot.agreement_records()
-        step = next_step(m, a.score_batch, vals, tails, pilot.agreement_minimum(records))
+        n = pilot.agreement_minimum(records)
+        step = next_step(m, a.score_batch, vals, tails, n,
+                         agreement_failed=bool(records) and n is None)
         print(f"max referee no-update share: {m:.3f} -> {step}")
     return shares
 

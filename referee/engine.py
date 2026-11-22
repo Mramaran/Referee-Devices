@@ -245,12 +245,20 @@ def device_propose(d: Device, b_global: torch.Tensor, train_idx: list[np.ndarray
     return train_proposal(d.model, b_global, batches, len(train_idx), cfg.lr, d.label_ids)
 
 
+MONITOR_DOMAIN = 0x6D6F6E  # "mon": spawn-key domain of the monitor-batch streams
+
+
 def monitor_idx(cfg: RunConfig, idx: int, n_val: int) -> np.ndarray:
     """Device ``idx``'s fixed MONITOR batch: ``min(score_batch, n_val)`` validation rows
-    from a generator seeded with ``(cfg.seed, idx)``, separate from the round RNG (whose
-    draw sequence is therefore unchanged). Excess and realised gain are measured on it, so
-    both are deterministic functions of B."""
-    g = np.random.default_rng([int(cfg.seed), int(idx)])
+    from a generator seeded with ``cfg.seed`` and the domain-separating spawn key
+    ``(MONITOR_DOMAIN, idx)``, separate from the round RNG (whose draw sequence is
+    therefore unchanged). A plain ``default_rng([seed, idx])`` would NOT do: numpy pads
+    seed entropy with zero words, so for ``idx == 0`` it is the round stream
+    ``default_rng(seed)`` itself and device 0's monitor batch would equal its round-1
+    scoring batch. Excess and realised gain are measured on it, so both are deterministic
+    functions of B. The engine and the Flower node both call this function."""
+    g = np.random.default_rng(np.random.SeedSequence(int(cfg.seed),
+                                                     spawn_key=(MONITOR_DOMAIN, int(idx))))
     return g.choice(n_val, size=min(cfg.score_batch, n_val), replace=False)
 
 

@@ -28,7 +28,8 @@ def _int_list(s: str) -> list[int]:
 
 
 def _parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    # no prefix matching: an abbreviated field flag would slip past the --config conflict check
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[0], allow_abbrev=False)
     p.add_argument("--config", help="RunConfig JSON; cannot be combined with field flags")
     p.add_argument("--allow-reserved-seed", action="store_true",
                    help="permit seeds 0-9 and 100-104")

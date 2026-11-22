@@ -387,3 +387,68 @@ def test_stats_include_cuda_peaks_when_cuda_is_used(monkeypatch):
     monkeypatch.setattr(torch.cuda, "max_memory_reserved", lambda: 4 * 1024 * 1024)
     s = client._stats(1.0, 2.0)
     assert s["cuda-max-allocated-mb"] == 3.0 and s["cuda-max-reserved-mb"] == 4.0
+
+
+# ---- residual fixes: rejoin must match setup; refused hellos are not retried ----
+
+@pytest.mark.parametrize("key,value,text", [("quant", "4bit", "quant='fp32'"),
+                                            ("torch-device", "cuda", "torch_device='cpu'")])
+def test_rejoin_with_different_setup_is_refused_once(tmp_path, tiny_factory, key, value, text):
+    from referee.flower_app.simulation import node_ids_for
+
+    cfg = RunConfig(name="q", seed=100, rounds=4, lr=1e-2, infer_quant="fp32", out_dir=str(tmp_path))
+    node3 = next(nid for nid, idx in node_ids_for(cfg.n_devices).items() if idx == 3)
+    hellos = []
+
+    def other_setup(message, context, inner):
+        if message.metadata.message_type == "query.hello" and context.node_id == 7777:
+            hellos.append(message.metadata.group_id)
+            reply = inner(message, context)
+            reply.content["node"][key] = value
+            return reply
+        return None
+
+    events = {1: lambda g: (g.drop_node(node3), g.add_node(7777, 3))}
+    f = run_flower_simulation(cfg, tiny_factory, wrap_client=_inject(other_setup), grid_events=events)
+    recs = read_audit(f / "audit.jsonl")
+    assert f"node 7777 refused: device 3 ran with {text}" in recs[1]["note"]
+    assert "not asked again" in recs[1]["note"]
+    assert hellos == ["2"]
+    assert [r["present"][3] for r in recs] == [True, False, False, False]
+    assert json.loads((f / "nodes.json").read_text())["3"]["node_id"] == node3
+
+
+def test_failed_or_duplicate_hello_is_not_retried(tmp_path, tiny_factory):
+    cfg = RunConfig(name="d", seed=100, rounds=4, lr=1e-2, infer_quant="fp32", out_dir=str(tmp_path))
+    hellos = []
+
+    def spy(message, context, inner):
+        if message.metadata.message_type == "query.hello" and context.node_id in (8888, 9999):
+            hellos.append((context.node_id, message.metadata.group_id))
+            if context.node_id == 9999:
+                return Message(Error(code=2, reason="injected hello failure"), reply_to=message)
+        return None
+
+    events = {1: lambda g: (g.add_node(8888, 2), g.add_node(9999, 4))}
+    f = run_flower_simulation(cfg, tiny_factory, wrap_client=_inject(spy), grid_events=events)
+    recs = read_audit(f / "audit.jsonl")
+    assert sorted(hellos) == [(8888, "2"), (9999, "2")]        # one attempt each
+    note = recs[1]["note"]
+    assert "node 8888 claims device 2" in note and "new node 9999 failed (injected hello failure)" in note
+    assert note.count("not asked again") == 2
+    assert all("8888" not in r["note"] and "9999" not in r["note"] for r in recs[2:])
+    assert all(r["present"] == [True] * 5 for r in recs)
+
+
+def test_silent_new_node_is_retried_every_round(tmp_path, tiny_factory):
+    cfg = RunConfig(name="s", seed=100, rounds=4, lr=1e-2, infer_quant="fp32", out_dir=str(tmp_path))
+
+    def hang(g):
+        g.add_node(4444, 3)
+        g.silent.add(4444)
+
+    f = run_flower_simulation(cfg, tiny_factory, grid_events={1: hang}, timeout=0.3)
+    recs = read_audit(f / "audit.jsonl")
+    for r in recs[1:]:
+        assert "new node 4444 did not answer within 0.3 s; will retry" in r["note"]
+    assert all(r["present"] == [True] * 5 for r in recs)

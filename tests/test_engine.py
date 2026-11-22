@@ -244,3 +244,31 @@ def test_peak_mem_uses_dev_seed():
 
     pm = _load_script("peak_mem")
     assert pm.DEV_SEED in DEV and not is_reserved(pm.DEV_SEED)
+
+
+def test_monitor_batch_differs_from_round_one_scoring_batch():
+    # The monitor stream must be domain-separated from default_rng(cfg.seed): numpy pads
+    # seed entropy with zero words, so default_rng([seed, 0]) would equal default_rng(seed)
+    # and device 0's monitor batch would be its round-1 scoring batch.
+    from referee.engine import draw_round, monitor_idx
+
+    n_val = [50, 60, 70, 40, 55]
+    for seed in (0, 1, 7, 100, 200, 201):
+        cfg = RunConfig(name="m", seed=seed, score_batch=8)
+        val_idx, _ = draw_round(np.random.default_rng(seed), cfg, n_val,
+                                [100, 100, None, None, None])
+        for i, n in enumerate(n_val):
+            mon = monitor_idx(cfg, i, n)
+            assert len(mon) == 8
+            assert not np.array_equal(np.sort(mon), np.sort(val_idx[i])), (seed, i)
+
+
+def test_run_script_rejects_abbreviated_flags_with_config(tmp_path, capsys):
+    # an abbreviation (--score-b) would bypass the --config conflict check
+    mod = _load_script("run")
+    assert mod._parser().allow_abbrev is False
+    p = tmp_path / "c.json"
+    RunConfig(name="x", seed=200, score_batch=128).to_json(p)
+    with pytest.raises(SystemExit):
+        mod.parse_config(["--config", str(p), "--score-b", "64"])
+    assert "unrecognized arguments" in capsys.readouterr().err

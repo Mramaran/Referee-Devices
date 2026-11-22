@@ -549,3 +549,62 @@ def test_stall_end_to_end_prints_se_factors(tmp_path, tiny_factory, monkeypatch,
     out = capsys.readouterr().out
     assert "next doubling divides each device's standard error by" in out
     assert out.count("val sizes") == 1                      # once per seed, not per arm
+
+
+# ---- residual fixes: agreement record at the largest score_batch <= the frozen one ----
+
+def _cfg_at(tmp_path, sb, quant="4bit"):
+    cfg = pilot.pilot_config(100, "referee", str(tmp_path))
+    cfg.score_batch, cfg.infer_quant = sb, quant
+    return cfg
+
+
+def test_check_agreement_uses_largest_record_not_above_frozen_batch(tmp_path):
+    a = tmp_path / "pass64_fail128"
+    _agreement(a, 64, True)
+    _agreement(a, 128, False)
+    recs = pilot.agreement_records(a)
+    pilot.check_agreement(_cfg_at(tmp_path, 64), recs)              # pass@64 governs 64
+    for sb in (128, 256):                                           # fail@128 governs 128, 256
+        with pytest.raises(SystemExit, match="failed at score_batch=128"):
+            pilot.check_agreement(_cfg_at(tmp_path, sb), recs)
+    pilot.check_agreement(_cfg_at(tmp_path, 256, "8bit"), recs)     # 8bit never refused
+
+    b = tmp_path / "fail64_pass128"
+    _agreement(b, 64, False)
+    _agreement(b, 128, True)
+    recs = pilot.agreement_records(b)
+    with pytest.raises(SystemExit, match="score_batch >= 128"):
+        pilot.check_agreement(_cfg_at(tmp_path, 64), recs)
+    pilot.check_agreement(_cfg_at(tmp_path, 128), recs)
+    pilot.check_agreement(_cfg_at(tmp_path, 256), recs)
+
+    c = tmp_path / "pass128_only"
+    _agreement(c, 128, True)
+    with pytest.raises(SystemExit, match="no agreement-check record at score_batch <= 64"):
+        pilot.check_agreement(_cfg_at(tmp_path, 64), pilot.agreement_records(c))
+
+    d = tmp_path / "all_fail"
+    _agreement(d, 64, False)
+    _agreement(d, 128, False)
+    with pytest.raises(SystemExit, match="infer_quant='8bit'"):
+        pilot.check_agreement(_cfg_at(tmp_path, 256), pilot.agreement_records(d))
+
+
+def test_check_agreement_without_records_prints_note_and_runs(tmp_path, capsys):
+    recs = pilot.agreement_records(tmp_path / "none")
+    assert recs == []
+    pilot.check_agreement(_cfg_at(tmp_path, 64), recs)              # no refusal
+    assert "note: no agreement-check decision recorded" in capsys.readouterr().out
+    pilot.print_frozen_config(_cfg_at(tmp_path, 64), recs)
+    assert "none recorded" in capsys.readouterr().out
+
+
+def test_stall_next_step_says_8bit_when_agreement_never_passed():
+    import collections
+
+    sizes = {200: [1800, 108, 131, 190, 97, 150, 407, 117]}
+    tail = collections.Counter({(200, 0): 5})
+    msg = stall.next_step(0.2, 64, sizes, tail, agreement_min=None, agreement_failed=True)
+    assert "agreement check never passed for 4bit: set infer_quant='8bit'" in msg
+    assert "none recorded" not in msg

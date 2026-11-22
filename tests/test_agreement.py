@@ -137,9 +137,12 @@ def test_main_end_to_end_offline(tmp_path, tiny_factory, tiny_base_factory, monk
             orig_build("fp32", "cpu", base=tiny_base_factory(), a_seed=a_seed))
     monkeypatch.setattr(_ac, "_require_4bit", lambda model: None)
 
+    monkeypatch.setattr(_ac, "ROOT", tmp_path)             # keep the per-batch record out of the repo
     out = tmp_path / "agreement.json"
     _ac.main(["--seed", "200", "--rounds", "1", "--n-batches", "2", "--out", str(out)])
     res = json.loads(out.read_text())
+    record = tmp_path / "docs" / "midway" / "agreement_sb64.json"
+    assert record.read_text() == out.read_text()              # --out adds a copy; record always written
     assert set(res["pairs"]) == {"fp32_gpu_vs_4bit", "fp32_gpu_vs_cpu", "4bit_vs_cpu"}
     assert "action" in res["decision"]
     assert set(res["seconds_per_scoring_pass"]) == {"fp32_gpu", "4bit", "cpu"}

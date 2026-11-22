@@ -5,7 +5,9 @@
 Four trainers produce proposals each round; the same validation batches are scored by an
 fp32 GPU model, a 4-bit GPU model and an fp32 CPU model, and the three pairwise
 agreements are written as JSON, by default to ``docs/midway/agreement_sb<N>.json`` (N =
-score batch, so a rerun at 128 keeps the 64 result). Decision (plan Task 8 Step 5): pass
+score batch, so a rerun at 128 keeps the 64 result). That per-batch record is what
+``scripts/pilot.py`` reads, so it is ALWAYS written; ``--out PATH`` only adds a copy at PATH.
+Decision (plan Task 8 Step 5): pass
 -> keep 4bit with score_batch >= N; fail at 64 -> rerun with --score-batch 128; fail at
 >= 128 -> set infer_quant='8bit' in referee/config.py. ``scripts/pilot.py`` refuses a
 frozen config that contradicts the recorded decisions. Seeds 0-9 and 100-104 are refused.
@@ -95,7 +97,9 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--score-batch", type=int, default=64)
     p.add_argument("--n-batches", type=int, default=8)
     p.add_argument("--out", default=None,
-                   help="output JSON (default docs/midway/agreement_sb<score-batch>.json)")
+                   help="extra copy of the output JSON; the per-batch record "
+                        "docs/midway/agreement_sb<score-batch>.json, which pilot.py reads, "
+                        "is always written as well")
     return p
 
 
@@ -181,10 +185,15 @@ def main(argv=None) -> dict:
               f"mean_se={a['mean_se']:.5f}")
     print("seconds/pass:", {k: round(v, 3) for k, v in result["seconds_per_scoring_pass"].items()})
     print("decision:", result["decision"]["action"])
-    out = Path(args.out) if args.out else default_out(cfg.score_batch)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(result, indent=2, allow_nan=True))
-    print(f"wrote {out}")
+    text = json.dumps(result, indent=2, allow_nan=True)
+    record = default_out(cfg.score_batch)
+    outs = [record]
+    if args.out and Path(args.out).resolve() != record.resolve():
+        outs.append(Path(args.out))
+    for out in outs:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(text)
+        print(f"wrote {out}" + (" (the per-batch record pilot.py reads)" if out == record else ""))
     return result
 
 

@@ -226,19 +226,48 @@ def agreement_minimum(records) -> int | None:
     return min(passing) if passing else None
 
 
+def agreement_governing(records, score_batch: int) -> dict | None:
+    """The record that governs a 4-bit run at ``score_batch``: the one with the largest
+    score_batch <= it (a check at a larger batch says nothing about a smaller one, and a
+    failure at a larger batch overrides a pass at a smaller one). None if there is none."""
+    below = [r for r in records if r["score_batch"] <= score_batch]
+    return max(below, key=lambda r: r["score_batch"]) if below else None
+
+
 def check_agreement(cfg: RunConfig, records) -> None:
-    """Refuse a frozen 4-bit config the recorded agreement-check decision rejects."""
-    if not records or cfg.infer_quant != "4bit":
+    """Refuse a frozen 4-bit config the recorded agreement-check decision rejects.
+
+    Rule (4bit only; 8bit/fp32 are never refused): if records exist and none passed,
+    refuse with the 8bit advice; otherwise the record with the largest score_batch <=
+    cfg.score_batch must exist and have passed. No records: print a note and run."""
+    if cfg.infer_quant != "4bit":
         return
-    n = agreement_minimum(records)
+    if not records:
+        print("note: no agreement-check decision recorded in docs/midway/agreement_sb*.json; "
+              "4bit is not validated against 8bit for this freeze")
+        return
     tried = ", ".join(f"{r['file']}: {r['action']}" for r in records)
+    n = agreement_minimum(records)
     if n is None:
         raise SystemExit("refusing to run: the agreement check never passed with 4bit (" + tried
-                         + "), but the frozen config has infer_quant='4bit'")
-    if cfg.score_batch < n:
-        raise SystemExit(f"refusing to run: the agreement check validated 4bit only at score_batch >= {n} "
-                         f"({tried}), but the frozen config has score_batch={cfg.score_batch}; freeze "
-                         "score_batch = max(stall-check value, agreement-check minimum)")
+                         + "), but the frozen config has infer_quant='4bit'; set "
+                         "infer_quant='8bit' in referee/config.py")
+    gov = agreement_governing(records, cfg.score_batch)
+    if gov is None:
+        raise SystemExit(f"refusing to run: no agreement-check record at score_batch <= "
+                         f"{cfg.score_batch} ({tried}); the agreement check validated 4bit only at "
+                         f"score_batch >= {n}; freeze score_batch = max(stall-check value, "
+                         "agreement-check minimum)")
+    if not gov["passed"]:
+        above = sorted(r["score_batch"] for r in records
+                       if r["passed"] and r["score_batch"] > cfg.score_batch)
+        hint = (f"; it passed at score_batch >= {above[0]}, so freeze a score_batch there"
+                if above else "; set infer_quant='8bit' in referee/config.py or freeze a "
+                "score_batch whose governing record passed")
+        raise SystemExit(f"refusing to run: the agreement check failed at score_batch="
+                         f"{gov['score_batch']} ({gov['file']}: {gov['action']}), the largest "
+                         f"recorded batch <= the frozen score_batch={cfg.score_batch}" + hint
+                         + f" (records: {tried})")
 
 
 # --- running -------------------------------------------------------------------------------
@@ -254,9 +283,13 @@ def print_frozen_config(cfg: RunConfig, records=()) -> None:
           ("score_batch", "infer_quant", "rounds", "lr", "n_trainers", "n_infer_only",
            "se_cut", "lam", "tail_frac")))
     n = agreement_minimum(records)
-    print("score_batch must equal max(stall-check value, agreement-check minimum); "
-          + (f"agreement-check minimum for 4bit: {n}" if n is not None else
-             "agreement-check minimum: none recorded in docs/midway/agreement_sb*.json"))
+    if n is not None:
+        agree = f"agreement-check minimum for 4bit: {n}"
+    elif records:
+        agree = "agreement check never passed for 4bit: set infer_quant='8bit'"
+    else:
+        agree = "agreement-check minimum: none recorded in docs/midway/agreement_sb*.json"
+    print("score_batch must equal max(stall-check value, agreement-check minimum); " + agree)
 
 
 def _prepare_dir(d: Path, cfg: RunConfig) -> None:
