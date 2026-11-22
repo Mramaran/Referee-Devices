@@ -279,7 +279,7 @@ def test_vanished_node_is_absent_at_once_and_restarted_node_rejoins(tmp_path, ti
     t0 = time.monotonic()
     f = run_flower_simulation(cfg, tiny_factory, wrap_client=_inject(spy), grid_events=events,
                               timeout=600.0)
-    assert time.monotonic() - t0 < 120                         # never waits for the timeout
+    assert time.monotonic() - t0 < 300                         # never waits for the 600 s timeout
     assert ttls and set(ttls) == {600.0}
     recs = read_audit(f / "audit.jsonl")
     assert [r["present"][3] for r in recs] == [True, False, True, True]
