@@ -4,9 +4,9 @@ Per round: ``configure_train`` / ``aggregate_train`` = Propose, ``configure_eval
 ``aggregate_evaluate`` = Score + Mix (calls ``aggregate`` through ``engine.server_mix``,
 writes the audit record, updates global B), then a ``query.realised`` round trip for the
 verify step (and, in the last round, the realised gain), then the test metrics line.
-Excess and realised gain come from each device's fixed monitor batch (``engine.monitor_idx``);
-its reference, the monitor loss at b_0, is reported at hello. ``audit.jsonl`` and ``metrics.jsonl`` have the
-engine's exact format.
+Excess and realised gain come from each device's fixed monitor batch
+(``engine.monitor_idx``); its reference, the monitor loss at b_0, is reported at hello.
+``audit.jsonl`` and ``metrics.jsonl`` have the engine's exact format.
 
 Determinism and parity with ``engine.run``: the strategy owns the round RNG
 (``default_rng(cfg.seed)``) and draws every row index with ``engine.draw_round`` from the
@@ -14,10 +14,21 @@ split sizes the nodes report at ``query.hello``, in the engine's order; the indi
 in the messages. Replies are always re-ordered by device idx (Flower returns them in
 arrival order), so proposals, ScoreRows and the mix are identical to the engine's.
 
-Absent devices (error reply, no reply, or a malformed payload) are absent for that
-round only: a missing proposal is left out, a missing ScoreRow is filled by the plan's
-rule (worst present score, last excess; see ``engine.server_mix``), and the reason is
-written to the audit note. With ``strict=True`` any such event aborts the run instead.
+Absent devices (error reply, a node that went offline, no reply within ``timeout``, or a
+malformed payload) are absent for that round: a missing proposal is left out, a missing
+ScoreRow is filled by the plan's rule (worst present score, last excess, 0 if it never
+reported; see ``engine.server_mix``), and the reason is written to the audit note. With
+``strict=True`` any such event aborts the run instead.
+
+Round trips go through ``flwr.serverapp.strategy.strategy_utils.send_and_receive``: a
+destination that is no longer in ``grid.get_node_ids()`` (crashed, stopped or asleep
+SuperNode, once the SuperLink notices) becomes a NODE_UNAVAILABLE error reply at once
+instead of a wait of ``timeout`` seconds; messages carry ``ttl = timeout`` so stale
+instructions expire. A restarted SuperNode registers with a new node id: before every
+round, any unknown node id is sent hello (with b_0) and, if its split hash, token
+fingerprint, role and sizes match and the device's previous node is offline, it takes
+that device over from this round on (noted in the audit; a node claiming a device whose
+node is still online is ignored).
 """
 from __future__ import annotations
 
@@ -32,6 +43,7 @@ import torch
 from flwr.app import ArrayRecord, ConfigRecord, Message, MetricRecord, RecordDict
 from flwr.serverapp import Grid
 from flwr.serverapp.strategy import Result, Strategy
+from flwr.serverapp.strategy.strategy_utils import send_and_receive
 from flwr.supercore import log
 
 from referee.audit import AuditLog
@@ -47,6 +59,8 @@ from referee.score import ScoreRow
 # called as on_round_end(round, b, seconds) after round 0 and every round
 RoundEnd = Callable[[int, torch.Tensor, float], None]
 
+DEFAULT_TIMEOUT = 600.0  # seconds per round trip
+
 
 class RefereeStrategy(Strategy):
     """Referee Devices round logic over a Flower ``Grid``.
@@ -58,14 +72,15 @@ class RefereeStrategy(Strategy):
     needs every device's scores), and (3) a third round trip after mixing (realised
     gain). The override keeps the base loop's shape and calls the four standard hooks.
 
-    ``expected_hashes[i]`` (optional) is the server's fingerprint of device i's rows;
-    a node reporting a different one at hello aborts the run (different data/code).
+    ``expected_hashes[i]`` / ``expected_fps[i]`` (optional) are the server's split hash and
+    token fingerprint of device i's rows; a node reporting a different one at the first
+    hello aborts the run (different data, tokenizer or code); a rejoining node is refused.
     """
 
     def __init__(self, cfg: RunConfig, run_dir: Path, rng: np.random.Generator,
-                 on_round_end: RoundEnd | None = None, timeout: float = 3600.0,
+                 on_round_end: RoundEnd | None = None, timeout: float = DEFAULT_TIMEOUT,
                  wait_for_nodes: float = 600.0, expected_hashes: list[str] | None = None,
-                 strict: bool = False):
+                 strict: bool = False, expected_fps: list[str] | None = None):
         self.cfg = cfg
         self.run_dir = Path(run_dir)
         self.rng = rng
@@ -73,7 +88,11 @@ class RefereeStrategy(Strategy):
         self.timeout = timeout
         self.wait_for_nodes = wait_for_nodes
         self.expected_hashes = expected_hashes
+        self.expected_fps = expected_fps
         self.strict = strict
+        self.nodes: dict[int, dict] = {}      # device idx -> what its node reported at hello
+        self._rejected: set[int] = set()      # node ids refused for good (data mismatch)
+        self._pending_notes: list[str] = []
         self.audit = AuditLog(self.run_dir / "audit.jsonl")
         self.excess_state = np.full(cfg.n_devices, np.nan)
         self.last_excess = np.full(cfg.n_devices, np.nan)
@@ -93,10 +112,15 @@ class RefereeStrategy(Strategy):
         return RecordDict({"cfg": cfg_record(self.cfg), **records})
 
     def _msg(self, idx: int, message_type: str, server_round: int, content: RecordDict) -> Message:
-        return Message(content, self.node_of[idx], message_type, group_id=str(server_round))
+        return self._msg_to(self.node_of[idx], message_type, server_round, content)
+
+    def _msg_to(self, node_id: int, message_type: str, server_round: int,
+                content: RecordDict) -> Message:
+        return Message(content, node_id, message_type, ttl=self.timeout, group_id=str(server_round))
 
     def _send(self, grid: Grid, messages: Iterable[Message]) -> list[Message]:
-        return list(grid.send_and_receive(list(messages), timeout=self.timeout))
+        """Send and collect replies; offline destinations become NODE_UNAVAILABLE errors."""
+        return list(send_and_receive(grid, list(messages), self.timeout))
 
     def _problem(self, notes: list[str], text: str) -> None:
         """Record a device problem; abort in strict mode."""
@@ -130,17 +154,70 @@ class RefereeStrategy(Strategy):
         with open(self.run_dir / "nodes.jsonl", "a") as f:
             for idx in sorted(replies):
                 m = replies[idx].content.get("metrics", MetricRecord())
-                f.write(json.dumps({"round": server_round, "phase": phase, "device": idx,
-                                    "device_setup_seconds": m.get("device-setup-seconds"),
-                                    "compute_seconds": m.get("compute-seconds"),
-                                    "process_seconds": m.get("process-seconds"),
-                                    "peak_rss_mb": m.get("peak-rss-mb")}) + "\n")
+                rec = {"round": server_round, "phase": phase, "device": idx,
+                       "node_id": int(replies[idx].metadata.src_node_id),
+                       "device_setup_seconds": m.get("device-setup-seconds"),
+                       "compute_seconds": m.get("compute-seconds"),
+                       "process_seconds": m.get("process-seconds"),
+                       "peak_rss_mb": m.get("peak-rss-mb"),
+                       "cuda_max_allocated_mb": m.get("cuda-max-allocated-mb"),
+                       "cuda_max_reserved_mb": m.get("cuda-max-reserved-mb")}
+                if phase == "hello" and idx in self.nodes:
+                    rec.update(quant=self.nodes[idx]["quant"],
+                               torch_device=self.nodes[idx]["torch_device"])
+                f.write(json.dumps(rec) + "\n")
+
+    def _write_nodes(self) -> None:
+        """nodes.json: per device, the node serving it and what it reported at hello."""
+        (self.run_dir / "nodes.json").write_text(json.dumps(
+            {str(i): self.nodes[i] for i in sorted(self.nodes)}, indent=2))
 
     # ---- handshake ----
 
     def _hello_content(self) -> RecordDict:
         """Hello carries b_0: the node replies with its monitor loss there (its reference)."""
         return self._content(**{"global": ArrayRecord({"b": vec_to_array(self.b0)})})
+
+    @staticmethod
+    def _parse_hello(rep: Message) -> dict:
+        node = rep.content["node"]
+        trainer = bool(node["is-trainer"])
+        return {"idx": int(node["device-idx"]), "is_trainer": trainer,
+                "n_val": int(node["n-val"]), "n_train": int(node["n-train"]) if trainer else None,
+                "split_hash": str(node["split-hash"]), "token_fp": str(node["token-fp"]),
+                "monitor": float(node["monitor-loss"]), "quant": str(node["quant"]),
+                "torch_device": str(node["torch-device"])}
+
+    def _mismatch(self, h: dict) -> str | None:
+        """Why the node behind hello reply ``h`` cannot serve its device, or None."""
+        idx = h["idx"]
+        if not 0 <= idx < self.cfg.n_devices:
+            return f"device idx {idx} out of range"
+        if h["is_trainer"] != (idx < self.cfg.n_trainers):
+            return f"device {idx} has the wrong role"
+        if self.expected_hashes is not None and h["split_hash"] != self.expected_hashes[idx]:
+            return (f"device {idx} holds different data rows than the server expects (split "
+                    f"hash {h['split_hash']} != {self.expected_hashes[idx]}): every machine "
+                    "needs the same code (requirements.lock.txt), the same AG News and the "
+                    "same run config")
+        if self.expected_fps is not None and h["token_fp"] != self.expected_fps[idx]:
+            return (f"device {idx} tokenises its rows differently from the server (token "
+                    f"fingerprint {h['token_fp']} != {self.expected_fps[idx]}): same "
+                    "tokenizer, transformers version and code needed")
+        if self.n_val and (h["n_val"], h["n_train"]) != (self.n_val[idx], self.n_train[idx]):
+            return f"device {idx} reports different split sizes"
+        return None
+
+    def _register(self, h: dict, node_id: int, server_round: int) -> None:
+        idx = h["idx"]
+        old = self.node_of.get(idx)
+        if old is not None:
+            self.idx_of.pop(old, None)
+        self.node_of[idx] = node_id
+        self.idx_of[node_id] = idx
+        set_reference(self.excess_state, idx, h["monitor"])
+        self.nodes[idx] = {"node_id": int(node_id), "joined_round": int(server_round),
+                           **{k: h[k] for k in ("quant", "torch_device", "split_hash", "token_fp")}}
 
     def connect(self, grid: Grid) -> None:
         """Wait for ``n_devices`` nodes and learn which device each one is."""
@@ -154,41 +231,76 @@ class RefereeStrategy(Strategy):
             time.sleep(2.0)
         if len(node_ids) < n:
             raise RuntimeError(f"only {len(node_ids)} of {n} nodes connected")
-        hello = [Message(self._hello_content(), nid, HELLO, group_id="0") for nid in node_ids]
+        hello = [self._msg_to(nid, HELLO, 0, self._hello_content()) for nid in node_ids]
         replies = self._send(grid, hello)
         sizes: dict[int, tuple[int, int | None]] = {}
         for rep in replies:
             if rep.has_error():
                 raise RuntimeError(f"node {rep.metadata.src_node_id} failed hello: "
                                    f"{rep.error.reason}")
-            node = rep.content["node"]
-            idx = int(node["device-idx"])
+            h = self._parse_hello(rep)
+            idx = h["idx"]
             if idx in self.node_of:
                 raise RuntimeError(f"two nodes claim device {idx}")
-            if bool(node["is-trainer"]) != (idx < self.cfg.n_trainers):
-                raise RuntimeError(f"device {idx} has the wrong role")
-            if self.expected_hashes is not None and node["split-hash"] != self.expected_hashes[idx]:
-                raise RuntimeError(
-                    f"device {idx} holds different data rows than the server expects "
-                    f"(split hash {node['split-hash']} != {self.expected_hashes[idx]}): every "
-                    "machine needs the same code (requirements.lock.txt), the same AG News "
-                    "and the same run config")
-            self.node_of[idx] = rep.metadata.src_node_id
-            self.idx_of[rep.metadata.src_node_id] = idx
-            set_reference(self.excess_state, idx, float(node["monitor-loss"]))
-            sizes[idx] = (int(node["n-val"]), int(node["n-train"]) if node["is-trainer"] else None)
+            reason = self._mismatch(h)
+            if reason:
+                raise RuntimeError(reason)
+            self._register(h, rep.metadata.src_node_id, 0)
+            sizes[idx] = (h["n_val"], h["n_train"])
         if sorted(sizes) != list(range(n)):
             raise RuntimeError(f"devices {sorted(set(range(n)) - set(sizes))} did not answer")
         self.n_val = [sizes[i][0] for i in range(n)]
         self.n_train = [sizes[i][1] for i in range(n)]
         self._node_stats(0, "hello", {self.idx_of[r.metadata.src_node_id]: r for r in replies})
+        self._write_nodes()
+
+    def admit_new_nodes(self, grid: Grid, server_round: int) -> list[str]:
+        """Hello every unknown node id (e.g. a restarted SuperNode) and let it take over its
+        device if it matches and the device's previous node is offline. Returns notes."""
+        notes: list[str] = []
+        online = set(grid.get_node_ids())
+        new = sorted(online - set(self.idx_of) - self._rejected)
+        if not new:
+            return notes
+        replies = self._send(grid, [self._msg_to(nid, HELLO, server_round, self._hello_content())
+                                    for nid in new])
+        joined: dict[int, Message] = {}
+        for rep in replies:
+            nid = rep.metadata.src_node_id
+            if rep.has_error():
+                self._problem(notes, f"hello: new node {nid} failed ({rep.error.reason})")
+                continue
+            try:
+                h = self._parse_hello(rep)
+            except (KeyError, ValueError, TypeError) as ex:
+                self._problem(notes, f"hello: malformed reply from new node {nid} ({ex!r})")
+                continue
+            reason = self._mismatch(h)
+            if reason:
+                self._rejected.add(nid)
+                self._problem(notes, f"hello: node {nid} refused: {reason}")
+                continue
+            old = self.node_of.get(h["idx"])
+            if old is not None and old in online:
+                self._problem(notes, f"hello: node {nid} claims device {h['idx']}, which node "
+                                     f"{old} still serves; ignored")
+                continue
+            self._register(h, nid, server_round)
+            joined[h["idx"]] = rep
+            notes.append(f"device {h['idx']} rejoined as node {nid}")
+            log(INFO, "device %s rejoined as node %s", h["idx"], nid)
+        if joined:
+            self._node_stats(server_round, "hello", joined)
+            self._write_nodes()
+        return notes
 
     # ---- Propose ----
 
     def configure_train(self, server_round: int, arrays: ArrayRecord, config: ConfigRecord,
                         grid: Grid) -> Iterable[Message]:
         val_idx, train_idx = draw_round(self.rng, self.cfg, self.n_val, self.n_train)
-        self._round = {"val_idx": val_idx, "b": array_to_vec(arrays["b"]), "notes": []}
+        notes, self._pending_notes = self._pending_notes, []
+        self._round = {"val_idx": val_idx, "b": array_to_vec(arrays["b"]), "notes": notes}
         msgs = []
         for idx in sorted(train_idx):
             draws = (np.stack(train_idx[idx]) if train_idx[idx]
@@ -249,12 +361,12 @@ class RefereeStrategy(Strategy):
     def _row(self, idx: int, rep: Message, k: int, notes: list[str]) -> ScoreRow | None:
         try:
             row = record_score_row(rep.content["score"])
-        except (KeyError, ValueError, TypeError) as ex:
+        except (KeyError, ValueError, TypeError, IndexError, AttributeError) as ex:
             self._problem(notes, f"score: malformed reply from device {idx} ({ex!r})")
             return None
         if row.gains.shape != (k,) or row.se.shape != (k,):
-            self._problem(notes, f"score: device {idx} scored {row.gains.shape[0]} proposals, "
-                                 f"expected {k}")
+            self._problem(notes, f"score: device {idx} sent gains of shape {row.gains.shape} "
+                                 f"and se of shape {row.se.shape}, expected ({k},)")
             return None
         return row
 
@@ -319,7 +431,7 @@ class RefereeStrategy(Strategy):
     # ---- control loop ----
 
     def start(self, grid: Grid, initial_arrays: ArrayRecord, num_rounds: int = 3,
-              timeout: float = 3600, train_config: ConfigRecord | None = None,
+              timeout: float = DEFAULT_TIMEOUT, train_config: ConfigRecord | None = None,
               evaluate_config: ConfigRecord | None = None, evaluate_fn=None,
               should_stop=None) -> Result:
         """Handshake, then per round: Propose, Score + Mix, realised gain, metrics.
@@ -344,6 +456,7 @@ class RefereeStrategy(Strategy):
         for rnd in range(1, num_rounds + 1):
             log(INFO, "[ROUND %s/%s]", rnd, num_rounds)
             t0 = time.perf_counter()
+            self._pending_notes = self.admit_new_nodes(grid, rnd)
             arrays = ArrayRecord({"b": vec_to_array(self.b)})
             replies = self._send(grid, self.configure_train(rnd, arrays, train_config, grid))
             _, train_metrics = self.aggregate_train(rnd, replies)

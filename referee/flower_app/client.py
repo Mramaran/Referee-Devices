@@ -9,8 +9,9 @@ Handlers (see ``payload`` for the wire format):
   validation batch with ``score_proposals`` and replies with the ScoreRow (plus its
   monitor-batch loss at the global B).
 * ``@app.query("hello")`` reports which device this node is, its split sizes, the
-  fingerprint of its rows (``split-hash``) and its monitor-batch loss at the b_0 it is
-  sent (the device's excess reference).
+  fingerprints of its rows (``split-hash``: positions and labels; ``token-fp``: the
+  tokenised val/test ids), its effective quantisation and torch device, and its
+  monitor-batch loss at the b_0 it is sent (the device's excess reference).
 * ``@app.query("realised")`` reports the scoring batch's loss at the mixed B (verify
   step) and, when asked (last round), the monitor-batch loss at the mixed B.
 
@@ -22,8 +23,9 @@ Every reply carries timing and memory of the node's ClientApp process:
 ``device-setup-seconds`` (building the Device: data + model), ``compute-seconds`` (the
 step itself), ``process-seconds`` (wall time from the start of this process to the reply,
 i.e. Python start-up, imports, FAB loading, device setup and the step; meaningful in
-deployment, where Flower 1.44 starts one process per message) and ``peak-rss-mb`` (this
-process's peak resident memory).
+deployment, where Flower 1.44 starts one process per message), ``peak-rss-mb`` (this
+process's peak resident memory) and, when the process used CUDA,
+``cuda-max-allocated-mb`` / ``cuda-max-reserved-mb``.
 """
 from __future__ import annotations
 
@@ -63,9 +65,18 @@ def process_seconds() -> float:
         return -1.0
 
 
+def cuda_peaks_mb() -> dict:
+    """This process's peak CUDA memory (allocated, reserved) in MB, if it used CUDA."""
+    if not (torch.cuda.is_available() and torch.cuda.is_initialized()):
+        return {}
+    mb = 1024.0 * 1024.0
+    return {"cuda-max-allocated-mb": torch.cuda.max_memory_allocated() / mb,
+            "cuda-max-reserved-mb": torch.cuda.max_memory_reserved() / mb}
+
+
 def _stats(setup: float, compute: float) -> dict:
     return {"device-setup-seconds": setup, "compute-seconds": compute,
-            "process-seconds": process_seconds(), "peak-rss-mb": peak_rss_mb()}
+            "process-seconds": process_seconds(), "peak-rss-mb": peak_rss_mb(), **cuda_peaks_mb()}
 
 
 def make_client_app(get_device: DeviceProvider) -> ClientApp:
@@ -89,6 +100,8 @@ def make_client_app(get_device: DeviceProvider) -> ClientApp:
                              "n-val": int(len(d.val)),
                              "n-train": int(len(d.train)) if d.is_trainer else 0,
                              "split-hash": str(d.split_hash or ""),
+                             "token-fp": d.token_fp(),
+                             "quant": str(d.quant), "torch-device": d.torch_device(),
                              "monitor-loss": float(monitor)})
         return Message(RecordDict({"node": node, "metrics": metrics(**_stats(setup, compute))}),
                        reply_to=msg)

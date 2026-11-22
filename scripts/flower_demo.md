@@ -57,13 +57,13 @@ Flower path and `engine.run` cannot drift apart.
 
 | Engine step | Flower message | Who |
 |---|---|---|
-| (once) which node is which device | `query.hello` -> `device-idx`, `n-val`, `n-train`, `split-hash` | every node |
+| (once) which node is which device | `query.hello` (carries b_0) -> `device-idx`, `n-val`, `n-train`, `split-hash`, `token-fp`, `quant`, `torch-device`, `monitor-loss` (the device's excess reference: its monitor-batch loss at b_0) | every node; again for any new node id before each round (rejoin) |
 | draw val/train row indices | server-side `draw_round` with `default_rng(seed)`, indices sent in messages | ServerApp |
 | Propose (`train_proposal`) | `train` -> `update/delta` (float32), `num-examples` | trainers (an inference-only node replies with an empty update and `num-examples=0`) |
 | median rescale | server | ServerApp |
-| Score (`score_proposals`) | `evaluate` -> ScoreRow as `base-loss`, `gains`, `se` (float64) | every device |
+| Score (`score_proposals`) | `evaluate` -> ScoreRow as `base-loss`, `gains`, `se`, `monitor-loss` (float64) | every device |
 | excess, `aggregate`, leave-one-out, audit record, new B | `aggregate_evaluate` -> `server_mix` | ServerApp |
-| realised gain | `query.realised` -> validation loss at the new B | every device |
+| verify step (and, last round, realised gain) | `query.realised` -> scoring-batch loss at the new B (and, in the last round, the monitor-batch loss at the new B) | every device |
 | test metrics line | server-side fp32 evaluation (measurement only, like the engine) | ServerApp |
 
 Replies are re-ordered by device idx before anything is aggregated (Flower returns them in
@@ -72,29 +72,47 @@ needs a handshake, a global-B update after scoring (not after training) and a th
 trip; it still calls the four standard hooks (`evaluate_fn` / `should_stop` are rejected).
 
 **Absent devices.** A device whose reply is an error, missing, or malformed (wrong
-ScoreRow length, wrong delta shape) is absent for that round only, with the reason in the
+ScoreRow length, wrong delta shape) is absent for that round, with the reason in the
 audit `note`: its proposal is left out; its ScoreRow is filled by the plan's rule (each
-proposal gets the worst `c` any present device gave, and the device keeps its last
-excess), so it still counts in the worst-off quarter. `--run-config "strict=true"` aborts
-the run on the first such event instead. After every demo run check that every audit
-record has `present` all true (snippet in section 6).
+proposal gets the worst `c` any other present device gave, and the device keeps its last
+excess, 0 if it has not reported yet), so it still counts in the worst-off quarter.
+`--run-config "strict=true"` aborts the run on the first such event instead. After every
+demo run check that every audit record has `present` all true (snippet in section 6).
 
-**Partition check.** At `query.hello` every node reports a fingerprint of its rows
-(`split-hash`: positions and labels of its train/val/test rows); the ServerApp compares it
-with its own partition and aborts with "device i holds different data rows" on any
-mismatch (different code, AG News copy or run config on that machine).
+**Node timeouts and restarts.** Every round trip waits at most `timeout` seconds
+(default 600; messages carry the same TTL). A SuperNode that crashed, was stopped or whose
+laptop slept is reported as unavailable as soon as the SuperLink marks it offline (its
+heartbeat lapses), and its device is absent from then on ("device i failed (The
+destination node is unavailable.)"). Restart it with the same command: it registers with
+a **new node id**, and before the next round the ServerApp sends it hello; if its rows and
+tokens match and the device's old node is offline, it takes the device back from that
+round on (audit note "device i rejoined as node N"). Until the SuperLink has dropped the
+old node id, the new one is ignored with "node N claims device i, which node M still
+serves" and asked again next round.
+
+**Partition and token checks.** At `query.hello` every node reports two fingerprints:
+`split-hash` (row positions and labels of its train/val/test rows, so it catches a
+different run config, AG News copy or partition code) and `token-fp` (sha256 of its
+tokenised val/test `input_ids`, so it catches a different tokenizer, transformers version
+or prompt code). The ServerApp compares both with its own partition and tokenisation and
+aborts with "device i holds different data rows" or "device i tokenises its rows
+differently" (a rejoining node is refused instead).
 
 Node config keys: `device-idx` (required, 0..4; 0-1 trainers, 2-4 inference-only) and
 `infer-quant` (optional per-node override of the inference model: `"fp32"` on a CPU-only
 machine, since `8bit` and `4bit` need CUDA in `referee/model.py`).
 
-Outputs in `<out-dir>/<name>/` (all four are cleared when a run with the same name
-starts): `config.json`, `metrics.jsonl`, `audit.jsonl` (same format as the engine) and
-`nodes.jsonl`, one line per round, phase and device with, for that message's ClientApp
-process: `device_setup_seconds` (building the Device: node data from the disk cache plus
-the model), `compute_seconds` (the step itself), `process_seconds` (wall time from the
-process start to the reply: Python start-up, imports, FAB loading, device setup and the
-step) and `peak_rss_mb` (peak resident memory of that process).
+Outputs in `<out-dir>/<name>/` (all cleared when a run with the same name starts):
+`config.json`, `data.json` (per-device split hashes, token fingerprints, dataset source),
+`metrics.jsonl`, `audit.jsonl` (same format as the engine), `run_summary.json` (total
+`wall_seconds`), `nodes.json` (per device: node id, round it joined, effective `quant` and
+`torch_device`, fingerprints) and `nodes.jsonl`, one line per round, phase and device with,
+for that message's ClientApp process: `device_setup_seconds` (building the Device: node
+data from the disk cache plus the model), `compute_seconds` (the step itself),
+`process_seconds` (wall time from the process start to the reply: Python start-up,
+imports, FAB loading, device setup and the step), `peak_rss_mb` (peak resident memory of
+that process), `cuda_max_allocated_mb` / `cuda_max_reserved_mb` (when the process used
+CUDA; null otherwise) and, on `hello` lines, `quant` and `torch_device`.
 
 Run config (`[tool.flwr.app.config]` in `pyproject.toml`): flwr 1.44 only accepts
 `--run-config` keys that are declared there, so every `RunConfig` field is declared (with
@@ -102,9 +120,14 @@ Run config (`[tool.flwr.app.config]` in `pyproject.toml`): flwr 1.44 only accept
 `timeout`, `wait-for-nodes`, `allow-reserved-seed` and `strict`. Defaults:
 `name="flower-mv5"`, `seed=200` (dev seed; 0-9 and 100-104 are refused unless
 `allow-reserved-seed=true`), 30 rounds, `arm="referee"`, `infer-quant="4bit"`,
-`out-dir="runs"`. A relative `out-dir` resolves against the directory `flower-superlink`
-was started in (the ServerApp is its subprocess; verified): start the SuperLink from the
-repo root and the run lands in `<repo>/runs/<name>`.
+`out-dir="runs"`, `timeout=600`. A relative `out-dir` resolves against the directory
+`flower-superlink` was started in (the ServerApp is its subprocess; verified): start the
+SuperLink from the repo root and the run lands in `<repo>/runs/<name>`. The values there
+override the `RunConfig` defaults, so **after changing a `RunConfig` default (e.g. tuned
+`lr`, `local_steps`, `rounds`, `score_batch` or `infer_quant`), update
+`[tool.flwr.app.config]` to match and run `pytest tests/test_flower_parity.py`** (it checks
+that the two agree) before Step 6. `strict` and `allow-reserved-seed` accept only
+`true`/`false`.
 
 **Per-message cost.** Flower 1.44 starts a fresh `flwr-clientapp` process for every
 message, so every message pays Python start-up, imports (torch, transformers, peft,
@@ -115,15 +138,19 @@ touched) and saves them with `Dataset.save_to_disk` under
 `$REFEREE_NODE_CACHE` (default `~/.cache/referee/nodes/<key>`), the key covering the
 data-relevant config, the device idx, the tokenizer and the transformers/datasets
 versions; later messages `load_from_disk`. Scoring and test evaluation only compute the
-LM head at each row's prediction position (no `batch x seq x 50272` logits tensor), so
-five processes on one 8 GB GPU are fine memory-wise.
+LM head at each row's prediction position (no `batch x seq x 50272` logits tensor). Five
+ClientApp processes can be on one GPU at once during scoring; this was only checked with a
+tiny model, so watch `nvidia-smi` during Step 6 (below) and read the `cuda_max_*_mb`
+columns of `nodes.jsonl` afterwards.
 
 ### Already verified offline
 
 * `pytest tests/test_flower_parity.py tests/test_flower_robustness.py`: the in-process
   Flower run equals `engine.run` for all four arms (audit `w`, gains, se, excess, loo,
-  realised to 1e-9; test loss/acc to 1e-6), with shuffled reply order too; absent devices,
-  malformed replies, strict mode, the partition check and the node cache are tested.
+  realised, verify, monitor loss to 1e-9; test loss/acc to 1e-6), with shuffled reply
+  order too; absent devices (also in round 1), offline nodes, restarted nodes rejoining,
+  malformed replies, strict mode, the partition and token checks and the node cache are
+  tested.
 * A real deployment on one machine (SuperLink + 5 SuperNodes + `flwr run` with the flags
   below, ports 18000/19090-19094, relative `out-dir`) with a tiny random OPT instead of
   opt-125m: `audit.jsonl` and `metrics.jsonl` identical (max abs diff 0.0) to `engine.run`
@@ -147,7 +174,7 @@ device's rows: 10-30 s), and the ServerApp tokenises the full partition once at 
 * Step 7 (5 rounds, two laptops): roughly 8-12 minutes, plus a minute or two of start-up.
 
 These are estimates from the tiny-model measurement, not measurements of the real model;
-record the real numbers in section 6.
+record the real numbers (section 6) in `docs/midway/notes.md`.
 
 ## 3. Before the demo (every machine)
 
@@ -194,6 +221,8 @@ flower-supernode --insecure --superlink 127.0.0.1:8000 --port 9098 --node-config
 # G: the run
 flwr run . referee-local --stream
 python scripts/plot_curves.py runs/flower-mv5
+# H (GPU machine): GPU memory every 5 s while the run is going
+nvidia-smi --query-gpu=timestamp,memory.used,memory.total --format=csv -l 5
 ```
 
 No CUDA on this machine: add `--run-config "infer-quant='fp32'"` (4-bit needs CUDA).
@@ -212,8 +241,27 @@ laptop 1 (the ServerApp) and on every connected SuperNode (the ClientApp). Do no
 the port to a network you do not control. In order of preference:
 
 **Option 1 (recommended): SSH tunnel; the SuperLink stays on 127.0.0.1.** Laptop 1 runs
-an SSH server (`sudo apt install openssh-server`); laptop 2 forwards its own local port
-8000 to laptop 1's loopback port 8000, and its SuperNode talks to `127.0.0.1:8000`:
+an SSH server; laptop 2 forwards its own local port 8000 to laptop 1's loopback port 8000,
+and its SuperNode talks to `127.0.0.1:8000`. Installing `openssh-server` starts `sshd` on
+every interface with password login and enables it at boot, so harden it for the demo and
+tear it down afterwards:
+
+```bash
+# laptop 1, before the demo
+sudo apt install openssh-server
+sudo ufw allow from <laptop2-ip> to any port 22 proto tcp   # only laptop 2 (ufw active, see option 2)
+# laptop 2: key login, then switch passwords off on laptop 1
+ssh-keygen -t ed25519            # if laptop 2 has no key yet
+ssh-copy-id <user>@<laptop1-ip>
+# laptop 1: in /etc/ssh/sshd_config set "PasswordAuthentication no", then
+sudo systemctl restart ssh
+# laptop 1, after the demo
+sudo systemctl disable --now ssh
+sudo ufw delete allow from <laptop2-ip> to any port 22 proto tcp
+sudo apt remove openssh-server   # if it was installed only for the demo
+```
+
+Then:
 
 ```bash
 # laptop 1: SuperLink exactly as in Step 6 (default --host 127.0.0.1, --port 8000)
@@ -246,8 +294,12 @@ CUDA_VISIBLE_DEVICES="" flower-supernode --insecure --superlink <laptop1-ip>:800
 sudo ufw delete allow from <laptop2-ip> to any port 8000 proto tcp
 ```
 
-(If ufw is inactive, `sudo ufw status` says so; then nothing filters the port and anyone
-on the hotspot can reach it during the demo; prefer option 1.)
+The `allow` rule only protects anything if ufw is **active with default-deny for
+incoming traffic**. Check first: `sudo ufw status verbose` must show `Status: active` and
+`Default: deny (incoming)`. If not, run `sudo ufw default deny incoming` and
+`sudo ufw enable` before the demo (and restore your previous setting afterwards).
+Otherwise nothing filters the port and anyone on the hotspot can reach it; prefer
+option 1.
 
 ### Network check (before starting Flower)
 
@@ -264,7 +316,9 @@ settings, use another hotspot, or connect the laptops with a cable.
 
 ### The run
 
-Laptop 1, with the SuperLink as in option 1 or 2 and devices 0-3 as in Step 6 (option 2:
+First **stop laptop 1's device-4 SuperNode from Step 6** (terminal F), otherwise six
+nodes connect and the run aborts with "two nodes claim device 4". Laptop 1, with the
+SuperLink as in option 1 or 2 and devices 0-3 as in Step 6 (option 2:
 `--superlink <laptop1-ip>:8000`), and laptop 2's SuperNode running:
 
 ```bash
@@ -272,9 +326,15 @@ flwr run . referee-local --stream --run-config "name='flower-referee' rounds=5"
 ```
 
 The ServerApp waits up to `wait-for-nodes` seconds (default 600) until all five nodes are
-connected, then checks that devices 0-4 each answered once with the expected rows.
+connected, then checks that devices 0-4 each answered once with the expected rows. The
+`flwr run --stream` log must show "Waiting for nodes: 4/5" then the start of round 1, not
+more than five nodes; `nodes.json` afterwards shows device 4 with `torch_device: cpu` and
+`quant: fp32`.
 
 ## 6. What to record
+
+Write these numbers in `docs/midway/notes.md` (not guarded by the pilot freeze, so this
+works before or after the freeze commit).
 
 ```bash
 python - <<'PY'
@@ -319,8 +379,15 @@ referee protocol. `peak_rss_mb` includes imports and the model load.
 * `only k of 5 nodes connected`: a SuperNode is down or cannot reach `--superlink`.
 * `two nodes claim device i`: two SuperNodes got the same `device-idx`.
 * `device i has the wrong role`: `n-trainers` in the run config does not match the indices.
-* `device i holds different data rows`: that machine has different code, library
-  versions, AG News copy or run config; reinstall from `requirements.lock.txt`, same commit.
+* `device i holds different data rows`: the split hash (row positions and labels)
+  differs, i.e. a different run config, AG News copy or partition code on that machine;
+  same commit, same run config, reinstall from `requirements.lock.txt`.
+* `device i tokenises its rows differently`: the token fingerprint differs (tokenizer,
+  transformers version or prompt code); reinstall from `requirements.lock.txt`, same
+  commit, and delete that machine's node cache.
+* A SuperNode died or its laptop slept: restart it with the same command. Its device is
+  absent while it is down and rejoins at the next round (audit note "device i rejoined as
+  node N"); the run does not wait for it beyond `timeout`.
 * A failed ClientApp shows up as `device i failed: ...` in the `flwr run --stream` log and
   in the audit `note`; the device is absent for that round (or the run aborts with
   `strict=true`).

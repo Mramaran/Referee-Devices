@@ -7,6 +7,7 @@ at once; ``pull_messages`` returns the replies. No threads, no network, determin
 """
 from __future__ import annotations
 
+import time
 import uuid
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
@@ -19,10 +20,11 @@ from flwr.serverapp import Grid
 from flwr.supercore.task_identity import TaskIdentity
 
 from referee.config import RunConfig
-from referee.engine import _setup, _test_batches, begin_run, log_metrics
+from referee.engine import (_setup, _test_batches, begin_run, log_metrics, write_data_info,
+                            write_run_summary)
 from referee.flower_app.client import make_client_app
 from referee.flower_app.payload import NODE_IDX_KEY, vec_to_array
-from referee.flower_app.strategy import RefereeStrategy
+from referee.flower_app.strategy import DEFAULT_TIMEOUT, RefereeStrategy
 from referee.model import get_b
 
 
@@ -30,7 +32,9 @@ class LocalGrid(Grid):
     """Synchronous in-process Grid over ``{node_id: device idx}``.
 
     ``reply_order_seed`` (optional) shuffles the order replies come back in, to show the
-    strategy does not depend on arrival order.
+    strategy does not depend on arrival order. ``drop_node`` takes a node offline (it
+    leaves ``get_node_ids`` and never answers again, like a crashed SuperNode) and
+    ``add_node`` connects a new one (like a restarted SuperNode with a fresh node id).
     """
 
     def __init__(self, client_app: ClientApp, node_ids: dict[int, int],
@@ -44,6 +48,15 @@ class LocalGrid(Grid):
         self._shuffle = (np.random.default_rng(reply_order_seed)
                          if reply_order_seed is not None else None)
         self._run = None
+        self.offline: set[int] = set()
+
+    def drop_node(self, node_id: int) -> None:
+        self.offline.add(node_id)
+
+    def add_node(self, node_id: int, idx: int) -> None:
+        self.offline.discard(node_id)
+        self.contexts[node_id] = Context(run_id=0, node_id=node_id, node_config={NODE_IDX_KEY: idx},
+                                         state=RecordDict(), run_config={})
 
     def set_run(self, run) -> None:
         self._run = run
@@ -57,12 +70,15 @@ class LocalGrid(Grid):
         return Message(content, dst_node_id, message_type, ttl=ttl, group_id=group_id)
 
     def get_node_ids(self) -> Iterable[int]:
-        return list(self.contexts)
+        return [nid for nid in self.contexts if nid not in self.offline]
 
     def push_messages(self, messages: Iterable[Message]) -> Iterable[str]:
         ids = []
         for msg in messages:
             msg.metadata.__dict__["_message_id"] = uuid.uuid4().hex
+            if msg.metadata.dst_node_id in self.offline:   # accepted, never answered
+                ids.append(msg.metadata.message_id)
+                continue
             reply = self.client_app(msg, self.contexts[msg.metadata.dst_node_id])
             reply.metadata.__dict__["_message_id"] = uuid.uuid4().hex
             self._replies[msg.metadata.message_id] = reply
@@ -97,29 +113,44 @@ def _server_identity(run_id: int = 0, node_id: int = 1) -> Iterator[None]:
 def run_flower_simulation(cfg: RunConfig, base_factory=None,
                           reply_order_seed: int | None = None,
                           wrap_client: Callable[[ClientApp], Callable] | None = None,
-                          strict: bool = False) -> Path:
-    """``engine.run`` through Flower: same config.json, metrics.jsonl and audit.jsonl.
+                          strict: bool = False,
+                          grid_events: dict[int, Callable[[LocalGrid], None]] | None = None,
+                          timeout: float = DEFAULT_TIMEOUT) -> Path:
+    """``engine.run`` through Flower: same config.json, data.json, metrics.jsonl and
+    audit.jsonl (plus nodes.jsonl / nodes.json).
 
     Devices are built once (``engine._setup``) and each node's ClientApp context names
-    its device idx; node ids deliberately do not follow device order. ``wrap_client``
-    (tests) wraps the ClientApp, e.g. to inject failures.
+    its device idx; node ids (``node_ids_for``) deliberately do not follow device order.
+    ``wrap_client`` (tests) wraps the ClientApp, e.g. to inject failures;
+    ``grid_events[r](grid)`` (tests) runs after round ``r``, e.g. to drop or add a node.
     """
+    t_start = time.perf_counter()
     rng, d = begin_run(cfg)
-    devices, fp32_model, _source = _setup(cfg, base_factory)
+    devices, fp32_model, source = _setup(cfg, base_factory)
+    hashes, fps = [dv.split_hash for dv in devices], [dv.token_fp() for dv in devices]
+    write_data_info(d, hashes, fps, source)
     label_ids = devices[0].label_ids
     test_batches = _test_batches(devices, cfg, devices[0].pad_token_id)
 
     client_app = make_client_app(lambda _cfg, ctx: devices[int(ctx.node_config[NODE_IDX_KEY])])
-    node_ids = {1000 + 7 * (cfg.n_devices - i): i for i in range(cfg.n_devices)}
-    grid = LocalGrid(wrap_client(client_app) if wrap_client else client_app, node_ids,
-                     reply_order_seed)
+    grid = LocalGrid(wrap_client(client_app) if wrap_client else client_app,
+                     node_ids_for(cfg.n_devices), reply_order_seed)
+    setup_seconds = time.perf_counter() - t_start
 
     def on_round_end(r, b, seconds):
         log_metrics(d, r, fp32_model, b, test_batches, label_ids, seconds)
+        if grid_events and r in grid_events:
+            grid_events[r](grid)
 
-    strategy = RefereeStrategy(cfg, d, rng, on_round_end=on_round_end,
-                               expected_hashes=[dv.split_hash for dv in devices], strict=strict)
+    strategy = RefereeStrategy(cfg, d, rng, on_round_end=on_round_end, expected_hashes=hashes,
+                               expected_fps=fps, strict=strict)
     with _server_identity():
         strategy.start(grid, ArrayRecord({"b": vec_to_array(get_b(fp32_model))}),
-                       num_rounds=cfg.rounds)
+                       num_rounds=cfg.rounds, timeout=timeout)
+    write_run_summary(d, time.perf_counter() - t_start, setup_seconds, cfg.rounds)
     return d
+
+
+def node_ids_for(n_devices: int) -> dict[int, int]:
+    """``{node_id: device idx}`` of the simulation's nodes (ids not in device order)."""
+    return {1000 + 7 * (n_devices - i): i for i in range(n_devices)}

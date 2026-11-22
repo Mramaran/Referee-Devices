@@ -130,7 +130,7 @@ def test_wrong_shape_score_row_and_delta_are_absent_not_fatal(tmp_path, tiny_fac
 
     f = run_flower_simulation(cfg, tiny_factory, wrap_client=_inject(fail))
     r1, r2 = read_audit(f / "audit.jsonl")
-    assert r1["present"][2] is False and "device 2 scored 7 proposals, expected 2" in r1["note"]
+    assert r1["present"][2] is False and "device 2 sent gains of shape (7,) and se of shape (7,), expected (2,)" in r1["note"]
     assert "dropped proposal of shape (3,) from device 1" in r2["note"]
     assert len(r2["w"]) == 1
 
@@ -255,3 +255,135 @@ def test_error_reply_in_round_one_fills_zero_excess_and_reference_is_b0(tmp_path
     e = read_audit(run(dataclasses.replace(cfg, name="e"), tiny_factory) / "audit.jsonl")
     ref3 = e[0]["monitor_loss"][3]
     assert r2["excess"][3] == pytest.approx(r2["monitor_loss"][3] - ref3, abs=1e-12)
+
+
+# ---- node timeouts, rejoin, hello checks (final-review fix wave B) ----
+
+def test_vanished_node_is_absent_at_once_and_restarted_node_rejoins(tmp_path, tiny_factory):
+    import time
+
+    from referee.flower_app.simulation import node_ids_for
+
+    cfg = RunConfig(name="v", seed=100, rounds=4, lr=1e-2, infer_quant="fp32", out_dir=str(tmp_path))
+    node3 = next(nid for nid, idx in node_ids_for(cfg.n_devices).items() if idx == 3)
+    node2 = next(nid for nid, idx in node_ids_for(cfg.n_devices).items() if idx == 2)
+    ttls = []
+
+    def spy(message, context, inner):
+        ttls.append(message.metadata.ttl)
+        return None
+
+    events = {1: lambda g: g.drop_node(node3),                 # device 3's SuperNode dies
+              2: lambda g: (g.add_node(5555, 3),               # ... and restarts with a new id
+                            g.add_node(6666, 2))}              # a stray node claims live device 2
+    t0 = time.monotonic()
+    f = run_flower_simulation(cfg, tiny_factory, wrap_client=_inject(spy), grid_events=events,
+                              timeout=600.0)
+    assert time.monotonic() - t0 < 120                         # never waits for the timeout
+    assert ttls and set(ttls) == {600.0}
+    recs = read_audit(f / "audit.jsonl")
+    assert [r["present"][3] for r in recs] == [True, False, True, True]
+    assert "device 3 failed (The destination node is unavailable.)" in recs[1]["note"]
+    assert "device 3 rejoined as node 5555" in recs[2]["note"]
+    assert "node 6666 claims device 2" in recs[2]["note"] and recs[2]["present"][2] is True
+    assert recs[1]["excess"][3] == recs[0]["excess"][3]        # fill rule while away
+    for rec in recs:
+        np.testing.assert_allclose(recompute_w(rec, cfg), rec["w"], atol=1e-9)
+    nodes = json.loads((f / "nodes.json").read_text())
+    assert nodes["3"]["node_id"] == 5555 and nodes["3"]["joined_round"] == 3
+    assert nodes["2"]["node_id"] == node2
+    hello = [json.loads(l) for l in open(f / "nodes.jsonl") if '"hello"' in l]
+    assert {(h["round"], h["device"]) for h in hello} >= {(0, i) for i in range(5)} | {(3, 3)}
+    assert all(h["quant"] == "fp32" and h["torch_device"] == "cpu" for h in hello)
+
+
+def test_rejoin_with_wrong_tokens_is_refused_once(tmp_path, tiny_factory):
+    from referee.flower_app.simulation import node_ids_for
+
+    cfg = RunConfig(name="r", seed=100, rounds=4, lr=1e-2, infer_quant="fp32", out_dir=str(tmp_path))
+    node3 = next(nid for nid, idx in node_ids_for(cfg.n_devices).items() if idx == 3)
+    hellos = []
+
+    def bad_tokens(message, context, inner):
+        if message.metadata.message_type == "query.hello" and context.node_id == 7777:
+            hellos.append(message.metadata.group_id)
+            reply = inner(message, context)
+            reply.content["node"]["token-fp"] = "f" * 16
+            return reply
+        return None
+
+    events = {1: lambda g: (g.drop_node(node3), g.add_node(7777, 3))}
+    f = run_flower_simulation(cfg, tiny_factory, wrap_client=_inject(bad_tokens), grid_events=events)
+    recs = read_audit(f / "audit.jsonl")
+    assert "node 7777 refused: device 3 tokenises its rows differently" in recs[1]["note"]
+    assert hellos == ["2"]                                     # not asked again
+    assert [r["present"][3] for r in recs] == [True, False, False, False]
+
+
+def test_token_fingerprint_mismatch_at_connect_aborts(tmp_path, tiny_factory):
+    cfg = RunConfig(name="t", seed=100, rounds=1, infer_quant="fp32", out_dir=str(tmp_path))
+
+    def fail(message, context, inner):
+        if message.metadata.message_type == "query.hello" and context.node_config["device-idx"] == 1:
+            reply = inner(message, context)
+            reply.content["node"]["token-fp"] = "0" * 16
+            return reply
+        return None
+
+    with pytest.raises(RuntimeError, match="device 1 tokenises its rows differently"):
+        run_flower_simulation(cfg, tiny_factory, wrap_client=_inject(fail))
+
+
+def test_malformed_realised_and_score_replies_are_absent(tmp_path, tiny_factory):
+    from flwr.app import MetricRecord, RecordDict
+
+    cfg = RunConfig(name="m", seed=100, rounds=2, lr=1e-2, infer_quant="fp32", out_dir=str(tmp_path))
+
+    def fail(message, context, inner):
+        if _is(message, context, "query.realised", 1, 2):
+            return Message(RecordDict({"metrics": MetricRecord({"other": 1.0})}), reply_to=message)
+        if _is(message, context, "query.realised", 2, 4):            # last round: no monitor-loss
+            reply = inner(message, context)
+            del reply.content["metrics"]["monitor-loss"]
+            return reply
+        if _is(message, context, "evaluate", 2, 1):
+            reply = inner(message, context)
+            reply.content["score"]["base-loss"] = Array(np.zeros(0, dtype=np.float64))
+            return reply
+        return None
+
+    f = run_flower_simulation(cfg, tiny_factory, wrap_client=_inject(fail))
+    r1, r2 = read_audit(f / "audit.jsonl")
+    assert r1["verify"][2] is None and r1["verify"][0] is not None
+    assert "realised: malformed reply from device 2" in r1["realised_note"]
+    assert r2["present"][1] is False and "score: malformed reply from device 1" in r2["note"]
+    assert r2["realised"][4] is None and r2["realised"][0] is not None
+    assert "realised: malformed reply from device 4" in r2["realised_note"]
+    with pytest.raises(RuntimeError, match="strict mode"):
+        run_flower_simulation(dataclasses.replace(cfg, name="s"), tiny_factory,
+                              wrap_client=_inject(fail), strict=True)
+
+
+def test_bool_run_config_values_are_parsed_strictly():
+    from referee.flower_app.server_app import config_from_run_config, parse_bool
+
+    assert parse_bool(True, "k") is True and parse_bool("false", "k") is False
+    assert parse_bool(" TRUE ", "k") is True
+    for bad in ("yes", "0", 1, None):
+        with pytest.raises(ValueError, match="true or false"):
+            parse_bool(bad, "k")
+    with pytest.raises(ValueError, match="reserved"):
+        config_from_run_config({"name": "x", "seed": 5, "allow-reserved-seed": "false"})
+    assert config_from_run_config({"name": "x", "seed": 5, "allow-reserved-seed": "true"}).seed == 5
+
+
+def test_stats_include_cuda_peaks_when_cuda_is_used(monkeypatch):
+    import referee.flower_app.client as client
+
+    assert "cuda-max-allocated-mb" not in client._stats(0.0, 0.0) or torch.cuda.is_initialized()
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "is_initialized", lambda: True)
+    monkeypatch.setattr(torch.cuda, "max_memory_allocated", lambda: 3 * 1024 * 1024)
+    monkeypatch.setattr(torch.cuda, "max_memory_reserved", lambda: 4 * 1024 * 1024)
+    s = client._stats(1.0, 2.0)
+    assert s["cuda-max-allocated-mb"] == 3.0 and s["cuda-max-reserved-mb"] == 4.0
