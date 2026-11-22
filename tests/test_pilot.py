@@ -157,6 +157,9 @@ def _fake_all(out, mutate=None):
                 json.dumps({"round": i, "test_loss": [1.0 + 0.1 * (a == "uniform")] * 8}) + "\n"
                 for i in range(cfg.rounds + 1)))
             (d / "provenance.json").write_text(json.dumps({"freeze_sha": "f1", "head": "h", "dirty": ""}))
+            (d / "data.json").write_text(json.dumps({"split_hashes": [f"h{s}"] * 8,
+                                                     "token_fingerprints": [f"t{s}"] * 8,
+                                                     "dataset": {"source": "fancyzhx/ag_news"}}))
             if mutate:
                 mutate(s, a, d, cfg)
 
@@ -359,4 +362,190 @@ def test_stall_end_to_end_tiny_reports_val_sizes(tmp_path, tiny_factory, monkeyp
     stall.main(["--seeds", "200", "--arms", "referee", "--out-dir", str(tmp_path)], base_factory=tiny_factory)
     out = capsys.readouterr().out
     assert "effective scoring batch" in out and "max referee no-update share" in out
-    assert ("OK at score_batch=64" in out) or ("double score_batch" in out)
+    assert ("OK at score_batch=64" in out) or ("double score_batch" in out) or (stall.EXHAUSTED in out)
+
+
+# ---- final-review fix wave C: agreement decision, provenance, consistency, guards ----
+
+def _agreement(d, sb, passed):
+    d.mkdir(parents=True, exist_ok=True)
+    (d / f"agreement_sb{sb}.json").write_text(json.dumps(
+        {"score_batch": sb, "decision": {"passed": passed, "score_batch": sb,
+                                         "action": "keep" if passed else "rerun"}}))
+
+
+def test_check_agreement_refuses_contradicting_freeze(tmp_path):
+    cfg64 = pilot.pilot_config(100, "referee", str(tmp_path))
+    assert cfg64.score_batch == 64 and cfg64.infer_quant == "4bit"
+    pilot.check_agreement(cfg64, pilot.agreement_records(tmp_path / "none"))   # nothing recorded
+    a = tmp_path / "a"
+    _agreement(a, 64, False)
+    recs = pilot.agreement_records(a)
+    with pytest.raises(SystemExit, match="never passed with 4bit"):
+        pilot.check_agreement(cfg64, recs)
+    _agreement(a, 128, True)
+    recs = pilot.agreement_records(a)
+    assert pilot.agreement_minimum(recs) == 128
+    with pytest.raises(SystemExit, match="score_batch >= 128"):
+        pilot.check_agreement(cfg64, recs)
+    cfg64.score_batch = 128
+    pilot.check_agreement(cfg64, recs)
+    cfg64.score_batch, cfg64.infer_quant = 64, "8bit"
+    pilot.check_agreement(cfg64, recs)                      # 8bit never contradicts the check
+    (a / "agreement_sb256.json").write_text("{broken")
+    with pytest.raises(SystemExit, match="agreement_sb256.json"):
+        pilot.agreement_records(a)
+
+
+def test_run_pilot_refuses_before_running_when_agreement_contradicts(tmp_path, monkeypatch):
+    _agreement(tmp_path / "mid", 64, False)
+    calls = []
+    monkeypatch.setattr(pilot, "_run", lambda *a, **k: calls.append(a))
+    with pytest.raises(SystemExit, match="never passed"):
+        pilot.run_pilot([100], ["referee"], str(tmp_path / "out"), git_checks=False,
+                        agreement_dir=tmp_path / "mid")
+    assert calls == []
+
+
+def test_print_frozen_config_names_the_freeze_rule(tmp_path, capsys):
+    _agreement(tmp_path, 128, True)
+    pilot.print_frozen_config(pilot.pilot_config(100, "referee"), pilot.agreement_records(tmp_path))
+    out = capsys.readouterr().out
+    assert "max(stall-check value, agreement-check minimum)" in out and "minimum for 4bit: 128" in out
+
+
+def test_provenance_records_more_versions():
+    p = pilot.collect_provenance(dict(pilot.NO_GIT))
+    assert {"scipy", "numpy", "datasets", "flwr", "torch", "gpu"} <= set(p)
+    assert p["numpy"] is not None and p["flwr"] == "1.44.0"
+
+
+def test_summarize_refuses_arms_with_different_data(tmp_path, capsys):
+    def m(s, a, d, cfg):
+        if (s, a) == (102, "uniform"):
+            data = json.loads((d / "data.json").read_text())
+            data["split_hashes"][3] = "other"
+            (d / "data.json").write_text(json.dumps(data))
+    _refused(tmp_path, capsys, m, "seed 102: arms differ in split_hashes")
+
+
+def test_summarize_refuses_missing_data_json(tmp_path, capsys):
+    _refused(tmp_path, capsys, lambda s, a, d, c: (d / "data.json").unlink() if s == 101 else None,
+             "data.json missing")
+
+
+def _gpu(s, a, d, cfg):
+    if (s, a) == (103, "referee"):
+        prov = json.loads((d / "provenance.json").read_text())
+        prov.update(gpu="Tesla T4", torch="9.9")
+        (d / "provenance.json").write_text(json.dumps(prov))
+
+
+def test_summarize_mixed_hardware_refused_unless_allowed(tmp_path, capsys):
+    _refused(tmp_path, capsys, _gpu, "seed 103: arms differ in gpu")
+    import shutil
+    shutil.rmtree(tmp_path)
+    _fake_all(tmp_path, _gpu)
+    g = pilot.summarize(str(tmp_path), {"head": "h", "freeze_sha": "f1", "dirty": ""},
+                        allow_mixed_hardware=True)
+    assert g is not None
+    s = json.loads((tmp_path / "pilot" / "summary.json").read_text())
+    assert any("seed 103: arms differ in gpu" in m for m in s["mixed_hardware"])
+    assert any("torch" in m for m in s["mixed_hardware"])
+    assert "WARNING" in capsys.readouterr().out
+
+
+def test_main_passes_allow_mixed_hardware(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(pilot, "run_pilot", lambda *a, **k: seen.update(k) or {"pass": True})
+    pilot.main(["--summarize-only", "--allow-mixed-hardware"])
+    assert seen["allow_mixed_hardware"] is True and seen["summarize_only"] is True
+
+
+def test_corrupt_json_names_run_and_file(tmp_path, capsys):
+    def m(s, a, d, cfg):
+        if (s, a) == (104, "referee"):
+            (d / "provenance.json").write_text("{oops")
+    _refused(tmp_path, capsys, m, "referee_s104: provenance.json is not valid JSON")
+    cfg = pilot.pilot_config(100, "referee", str(tmp_path))
+    d = tmp_path / "x"
+    d.mkdir()
+    (d / "config.json").write_text("{oops")
+    with pytest.raises(SystemExit, match="pilot/referee_s100 config.json"):
+        pilot.check_existing_run(d, cfg)
+
+
+def test_guarded_paths_cover_results_but_not_flower_or_notes(tmp_path):
+    import subprocess
+
+    def git(*args):
+        return subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True,
+                              text=True).stdout
+
+    git("init", "-q")
+    for f in ("referee/mix.py", "referee/flower_app/strategy.py", "scripts/pilot.py",
+              "scripts/flower_demo.md", "scripts/stall_check.py", "docs/midway/notes.md",
+              "pyproject.toml", "requirements.lock.txt"):
+        (tmp_path / f).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / f).write_text("x")
+    changed = {l[3:] for l in git("status", "--porcelain", "-uall", "--", *pilot.GUARDED_PATHS).splitlines()}
+    assert changed == {"referee/mix.py", "scripts/pilot.py", "pyproject.toml", "requirements.lock.txt"}
+
+
+def test_run_pilot_prints_time_per_run(tmp_path, tiny_factory, short_pilot, capsys):
+    pilot.run_pilot([100], ["referee"], str(tmp_path), base_factory=tiny_factory, git_checks=False)
+    out = capsys.readouterr().out
+    assert "done: pilot/referee_s100 in" in out
+    d = tmp_path / "pilot" / "referee_s100"
+    assert (d / "data.json").exists() and (d / "run_summary.json").exists()
+
+
+def test_stall_next_step_ladder_and_exhaustion():
+    import collections
+
+    sizes = {200: [1800, 108, 131, 190, 97, 150, 407, 117]}
+    tail_small = collections.Counter({(200, 4): 5})      # 97 rows
+    tail_big = collections.Counter({(200, 0): 5})
+    assert stall.next_step(0.2, 64, sizes, tail_big).startswith("OK at score_batch=64")
+    assert "= 128 in referee/config.py" in stall.next_step(0.2, 64, sizes, tail_big, agreement_min=128)
+    assert "max(stall-check value 64" in stall.next_step(0.2, 64, sizes, tail_big)
+    assert stall.next_step(0.5, 64, sizes, tail_small) == "double score_batch: rerun with --score-batch 128"
+    assert stall.next_step(0.5, 128, sizes, tail_big).endswith("--score-batch 256")
+    assert stall.EXHAUSTED in stall.next_step(0.5, 128, sizes, tail_small)   # 97 <= 128: no gain
+    assert stall.EXHAUSTED in stall.next_step(0.5, 256, sizes, tail_big)
+    assert stall.EXHAUSTED == ("lever exhausted: record the share in docs/midway/notes.md and raise "
+                               "it with the team before the freeze")
+    assert stall.se_gain(64, 1800) == pytest.approx(2 ** 0.5)
+    assert stall.se_gain(64, 97) == pytest.approx((97 / 64) ** 0.5) and stall.se_gain(128, 97) == 1.0
+
+
+def test_stall_tail_devices_from_audit(tmp_path):
+    recs = [{"round": 1, "no_update": True, "excess": [0.1, 0.5, None, 0.3]},
+            {"round": 2, "no_update": False, "excess": [0.9, 0.0, 0.0, 0.0]},
+            {"round": 3, "no_update": True, "excess": [0.0, 0.1, 0.2, 0.05]}]
+    (tmp_path / "audit.jsonl").write_text("".join(json.dumps(r) + "\n" for r in recs))
+    assert stall.tail_devices(tmp_path, 0.25) == {1: 1, 2: 1}
+
+
+def test_stall_val_sizes_from_labels_match_devices(tiny_factory):
+    from referee.engine import build_devices
+
+    cfg = stall.stall_config("referee", 200, 64, "runs")
+    cfg.infer_quant = "fp32"
+    assert stall.val_sizes(cfg, tiny_factory) == [len(d.val) for d in build_devices(cfg, tiny_factory)]
+
+
+def test_stall_end_to_end_prints_se_factors(tmp_path, tiny_factory, monkeypatch, capsys):
+    orig = stall.stall_config
+
+    def short(*a, **k):
+        c = orig(*a, **k)
+        c.rounds, c.infer_quant = 2, "fp32"
+        return c
+
+    monkeypatch.setattr(stall, "stall_config", short)
+    monkeypatch.setattr(stall.pilot, "AGREEMENT_DIR", tmp_path / "none")
+    stall.main(["--seeds", "200", "--out-dir", str(tmp_path)], base_factory=tiny_factory)
+    out = capsys.readouterr().out
+    assert "next doubling divides each device's standard error by" in out
+    assert out.count("val sizes") == 1                      # once per seed, not per arm

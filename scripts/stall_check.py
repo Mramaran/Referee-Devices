@@ -1,19 +1,29 @@
 """Stalling check on dev seeds 200-201: share of rounds where the mix applied no update.
 
 Plan rule: a referee share above 0.30 means the one-standard-error cut rejects real gains
-because the scoring batch is too small, so double ``--score-batch`` (64 -> 128 -> 256) and
-rerun. ``se_cut``, ``lam`` and ``tail_frac`` are never touched.
+because the scoring batch is too small, so double ``--score-batch`` along the ladder
+64 -> 128 -> 256 and rerun; the ladder stops at 256. Each device's standard error shrinks
+only while its validation split is larger than the scoring batch, so the script prints, per
+device, the factor by which the next doubling divides its standard error, and which devices
+were in the protected worst-off quarter in no-update rounds. If the share is still above
+0.30 at 256, or no such tail device would gain from doubling, the lever is exhausted.
+``se_cut``, ``lam`` and ``tail_frac`` are never touched.
 """
 from __future__ import annotations
 
 import argparse
+import collections
 import importlib.util
 import json
+import math
 import sys
 from pathlib import Path
 
+import numpy as np
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from referee import seeds  # noqa: E402
 from referee.audit import read_audit  # noqa: E402
 from referee.config import RunConfig  # noqa: E402
 
@@ -29,8 +39,11 @@ pilot = _load_pilot()
 run_is_complete = pilot.run_is_complete
 ARMS = ("referee", "uniform")
 
-DEV_SEEDS = {200, 201}
+DEV_SEEDS = set(seeds.DEV)
 THRESHOLD = 0.30
+LADDER = (64, 128, 256)
+EXHAUSTED = ("lever exhausted: record the share in docs/midway/notes.md and raise it with the team "
+             "before the freeze")
 
 
 def no_update_share(run_dir) -> float:
@@ -48,12 +61,57 @@ def stall_config(arm, seed, score_batch, out_dir) -> RunConfig:
 
 
 def val_sizes(cfg, base_factory=None) -> list[int]:
-    """Validation rows held by each device under this config's partition."""
-    from referee.data import split_device
-    from referee.engine import _load_partition
+    """Validation rows held by each device under this config's partition, from the labels
+    only (nothing is tokenised)."""
+    from referee.data import partition, split_device, train_labels
 
-    _, _, parts, _ = _load_partition(cfg, base_factory)
+    if base_factory is not None:
+        labels = np.asarray(base_factory.data(cfg)[0]["label"])
+    else:
+        labels = train_labels(cfg)
+    parts = partition(labels, cfg.n_devices, cfg.dirichlet_alpha, cfg.big_share, cfg.seed)
     return [len(split_device(part, cfg.seed + i)["val"]) for i, part in enumerate(parts)]
+
+
+def se_gain(score_batch: int, n_val: int) -> float:
+    """Factor by which doubling score_batch divides a device's standard error."""
+    return math.sqrt(min(2 * score_batch, n_val) / min(score_batch, n_val))
+
+
+def tail_devices(run_dir, tail_frac: float) -> collections.Counter:
+    """How often each device was in the worst-off quarter (highest excess) in rounds where
+    the mix applied no update."""
+    out: collections.Counter = collections.Counter()
+    for rec in read_audit(Path(run_dir) / "audit.jsonl"):
+        if not rec.get("no_update"):
+            continue
+        ex = np.array([np.nan if x is None else x for x in rec["excess"]], dtype=float)
+        k = max(1, math.ceil(tail_frac * len(ex)))
+        order = np.argsort(np.where(np.isnan(ex), -np.inf, ex))[::-1][:k]
+        out.update(int(i) for i in order)
+    return out
+
+
+def next_step(share: float, score_batch: int, sizes: dict, tails: collections.Counter,
+              agreement_min: int | None = None) -> str:
+    """What to do after a stall check at ``score_batch``. ``sizes``: seed -> val sizes;
+    ``tails``: (seed, device) -> no-update rounds in which the device was in the worst-off
+    quarter."""
+    if share <= THRESHOLD:
+        freeze = max(score_batch, agreement_min) if agreement_min else score_batch
+        agree = (f"agreement-check minimum {agreement_min}" if agreement_min
+                 else "agreement-check minimum: none recorded yet in docs/midway/agreement_sb*.json")
+        return (f"OK at score_batch={score_batch}: freeze score_batch = max(stall-check value "
+                f"{score_batch}, {agree}) = {freeze} in referee/config.py (if not already), commit, "
+                "then make the freeze commit")
+    if score_batch >= LADDER[-1]:
+        return f"still above {THRESHOLD} at score_batch={score_batch} (end of the ladder): {EXHAUSTED}"
+    gains = any(se_gain(score_batch, sizes[s][i]) > 1.0 for s, i in tails)
+    if tails and not gains:
+        return (f"no device in the worst-off quarter of the no-update rounds would gain from doubling "
+                f"(their validation splits are <= {score_batch} rows): {EXHAUSTED}")
+    nxt = min([x for x in LADDER if x > score_batch] or [2 * score_batch])
+    return f"double score_batch: rerun with --score-batch {nxt}"
 
 
 def main(argv=None, base_factory=None):
@@ -75,8 +133,9 @@ def main(argv=None, base_factory=None):
     print(f"out dir: {out_dir}")
     from referee.engine import run
 
-    shares, vals = {}, {}
+    shares, vals, tails = {}, {}, collections.Counter()
     for s in a.seeds:
+        sizes = None
         for arm in a.arms:
             cfg = stall_config(arm, s, a.score_batch, out_dir)
             d = Path(cfg.out_dir) / cfg.name
@@ -91,28 +150,28 @@ def main(argv=None, base_factory=None):
             else:
                 run(cfg, base_factory)
             shares[(arm, s)] = no_update_share(d)
-            vals[(arm, s)] = val_sizes(cfg, base_factory)
+            if arm == "referee":
+                tails.update({(s, i): c for i, c in tail_devices(d, cfg.tail_frac).items()})
+            if sizes is None:   # same partition for every arm and score_batch of a seed
+                sizes = val_sizes(cfg, base_factory)
+        vals[s] = sizes
     print(f"{'arm':>24} {'seed':>5} {'no-update share':>16}")
     for (arm, s), v in shares.items():
         print(f"{arm:>24} {s:>5} {v:>16.3f}")
-    limited = False
-    for (arm, s), vs in vals.items():
+    for s, vs in vals.items():
         eff = [min(a.score_batch, n) for n in vs]
-        print(f"  {arm} s{s}: val sizes {vs}; effective scoring batch {eff}")
-        limited |= any(n < a.score_batch for n in vs)
+        print(f"  s{s}: val sizes {vs}; effective scoring batch {eff}")
+        print(f"  s{s}: next doubling divides each device's standard error by "
+              + ", ".join(f"dev {i}: {se_gain(a.score_batch, n):.2f}" for i, n in enumerate(vs)))
+    if tails:
+        print("worst-off quarter in no-update rounds (seed/device: rounds): "
+              + ", ".join(f"s{s}/dev {i}: {c}" for (s, i), c in sorted(tails.items())))
     ref = [v for (arm, _), v in shares.items() if arm == "referee"]
     if ref:
         m = max(ref)
-        if m > THRESHOLD:
-            print(f"max referee no-update share: {m:.3f} -> double score_batch and rerun")
-            if limited:
-                print("NOTE: some devices hold fewer validation rows than score_batch, so their effective "
-                      "batch is their whole validation set; doubling score_batch cannot shrink their "
-                      "standard error. Do not change the partition or other hyperparameters.")
-        else:
-            print(f"max referee no-update share: {m:.3f} -> OK at score_batch={a.score_batch}: set "
-                  f"RunConfig.score_batch = {a.score_batch} in referee/config.py (if not already), "
-                  "commit, then make the freeze commit")
+        records = pilot.agreement_records()
+        step = next_step(m, a.score_batch, vals, tails, pilot.agreement_minimum(records))
+        print(f"max referee no-update share: {m:.3f} -> {step}")
     return shares
 
 

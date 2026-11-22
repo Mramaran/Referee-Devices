@@ -18,8 +18,14 @@ def main(argv=None) -> Path:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("run_dir")
     d = Path(p.parse_args(argv).run_dir)
+    for name in ("config.json", "metrics.jsonl"):
+        if not (d / name).exists():
+            raise SystemExit(f"{d}: no {name} (not a run directory, or the run crashed before "
+                             "writing it)")
     n_trainers = json.loads((d / "config.json").read_text())["n_trainers"]
     m = [json.loads(line) for line in (d / "metrics.jsonl").read_text().splitlines() if line.strip()]
+    if not m:
+        raise SystemExit(f"{d}: metrics.jsonl has no rows (the run crashed before round 0?)")
     rounds = [x["round"] for x in m]
     n_dev = len(m[0]["test_loss"])
 

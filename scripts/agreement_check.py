@@ -1,10 +1,15 @@
 """Does a 4-bit GPU referee rank proposals like an fp32 one?
 
-``python scripts/agreement_check.py --seed 200 --rounds 5 --out docs/midway/agreement.json``
+``python scripts/agreement_check.py --seed 200 --rounds 5 [--score-batch 64]``
 
 Four trainers produce proposals each round; the same validation batches are scored by an
 fp32 GPU model, a 4-bit GPU model and an fp32 CPU model, and the three pairwise
-agreements are written as JSON. Seeds 0-9 and 100-104 are refused. Needs CUDA.
+agreements are written as JSON, by default to ``docs/midway/agreement_sb<N>.json`` (N =
+score batch, so a rerun at 128 keeps the 64 result). Decision (plan Task 8 Step 5): pass
+-> keep 4bit with score_batch >= N; fail at 64 -> rerun with --score-batch 128; fail at
+>= 128 -> set infer_quant='8bit' in referee/config.py. ``scripts/pilot.py`` refuses a
+frozen config that contradicts the recorded decisions. Seeds 0-9 and 100-104 are refused.
+Needs CUDA.
 """
 from __future__ import annotations
 
@@ -19,9 +24,11 @@ from scipy.stats import rankdata
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from referee import seeds  # noqa: E402
 from referee.score import ScoreRow  # noqa: E402
 
-RESERVED_SEEDS = set(range(0, 10)) | set(range(100, 105))
+ROOT = Path(__file__).resolve().parents[1]
+RERUN_BATCH = 128
 
 
 def agreement(rows_a: list[ScoreRow], rows_b: list[ScoreRow]) -> dict:
@@ -56,11 +63,22 @@ def agreement(rows_a: list[ScoreRow], rows_b: list[ScoreRow]) -> dict:
             "mean_se": mean_se, "ratio": float(ratio)}
 
 
-def decide(a: dict) -> dict:
+def decide(a: dict, score_batch: int) -> dict:
+    """The plan's decision for an fp32-vs-4bit agreement measured at ``score_batch``."""
     ok = a["spearman"] >= 0.8 and a["ratio"] <= 0.5
+    if ok:
+        action = f"keep 4bit with score_batch >= {score_batch}"
+    elif score_batch < RERUN_BATCH:
+        action = f"rerun with --score-batch {RERUN_BATCH}"
+    else:
+        action = "set infer_quant='8bit' in referee/config.py"
     return {"rule": "fp32 vs 4bit: spearman >= 0.8 and ratio <= 0.5",
             "spearman": a["spearman"], "ratio": a["ratio"], "passed": bool(ok),
-            "action": "keep 4bit" if ok else "rerun with score_batch=128, then 8bit if still failing"}
+            "score_batch": int(score_batch), "action": action}
+
+
+def default_out(score_batch: int) -> Path:
+    return ROOT / "docs" / "midway" / f"agreement_sb{score_batch}.json"
 
 
 def _require_4bit(model) -> None:
@@ -76,15 +94,16 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--rounds", type=int, default=5)
     p.add_argument("--score-batch", type=int, default=64)
     p.add_argument("--n-batches", type=int, default=8)
-    p.add_argument("--out", default=None)
+    p.add_argument("--out", default=None,
+                   help="output JSON (default docs/midway/agreement_sb<score-batch>.json)")
     return p
 
 
 def main(argv=None) -> dict:
     parser = _parser()
     args = parser.parse_args(argv)
-    if args.seed in RESERVED_SEEDS:
-        parser.error(f"seed {args.seed} is reserved (0-9 main, 100-104 pilot)")
+    if seeds.is_reserved(args.seed):
+        parser.error(f"seed {args.seed} {seeds.RESERVED_MSG}")
     import torch
 
     if not torch.cuda.is_available():
@@ -155,17 +174,17 @@ def main(argv=None) -> dict:
               "n_batches": args.n_batches, "pairs": pairs,
               "seconds_per_scoring_pass": {k: secs[k] / max(n_pass[k], 1) for k in secs},
               "rows": raw_rows,
-              "decision": decide(pairs["fp32_gpu_vs_4bit"])}
+              "decision": decide(pairs["fp32_gpu_vs_4bit"], cfg.score_batch)}
     for name, a in pairs.items():
         print(f"{name:18s} spearman={a['spearman']:.3f} ratio={a['ratio']:.3f} "
               f"mean_abs_diff={a['mean_abs_diff']:.5f} mean_abs_gain={a['mean_abs_gain']:.5f} "
               f"mean_se={a['mean_se']:.5f}")
     print("seconds/pass:", {k: round(v, 3) for k, v in result["seconds_per_scoring_pass"].items()})
     print("decision:", result["decision"]["action"])
-    if args.out:
-        out = Path(args.out)
-        out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(json.dumps(result, indent=2, allow_nan=True))
+    out = Path(args.out) if args.out else default_out(cfg.score_batch)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(result, indent=2, allow_nan=True))
+    print(f"wrote {out}")
     return result
 
 

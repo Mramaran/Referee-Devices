@@ -15,6 +15,7 @@ from pathlib import Path  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 MAX_LEN, TRAIN_BATCH, SCORE_BATCH, K = 128, 16, 64, 4
+DEV_SEED = 200  # dev/tuning tier; never a main-experiment or pilot seed
 
 
 def parse_args(argv=None):
@@ -39,9 +40,9 @@ def main(argv=None) -> None:
     from referee.propose import train_proposal
     from referee.score import score_proposals
 
-    torch.manual_seed(0)
+    torch.manual_seed(DEV_SEED)
     label_ids = label_token_ids(AutoTokenizer.from_pretrained(MODEL_NAME))
-    model = build_model("fp32", "cpu", a_seed=0)
+    model = build_model("fp32", "cpu", a_seed=DEV_SEED)
     vocab = model.get_input_embeddings().num_embeddings
     b0 = get_b(model)
     print(f"BASELINE_RSS_MB={resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024:.0f}")

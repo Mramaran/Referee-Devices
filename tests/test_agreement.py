@@ -89,9 +89,19 @@ def test_exact_one_and_minus_one(k):
 
 
 def test_decision_rule():
-    assert _ac.decide({"spearman": 0.9, "ratio": 0.3})["action"] == "keep 4bit"
-    assert _ac.decide({"spearman": 0.7, "ratio": 0.3})["action"].startswith("rerun")
-    assert _ac.decide({"spearman": 0.9, "ratio": 0.6})["action"].startswith("rerun")
+    assert _ac.decide({"spearman": 0.9, "ratio": 0.3}, 64)["action"] == "keep 4bit with score_batch >= 64"
+    assert _ac.decide({"spearman": 0.7, "ratio": 0.3}, 64)["action"] == "rerun with --score-batch 128"
+    assert _ac.decide({"spearman": 0.9, "ratio": 0.6}, 64)["action"].startswith("rerun")
+    d = _ac.decide({"spearman": 0.9, "ratio": 0.3}, 128)
+    assert d["passed"] and d["score_batch"] == 128 and d["action"].endswith(">= 128")
+    for sb in (128, 256):
+        d = _ac.decide({"spearman": 0.5, "ratio": 0.9}, sb)
+        assert not d["passed"] and d["action"] == "set infer_quant='8bit' in referee/config.py"
+
+
+def test_default_out_names_the_score_batch():
+    assert _ac.default_out(128) == ROOT / "docs" / "midway" / "agreement_sb128.json"
+    assert _ac._parser().parse_args(["--seed", "200"]).out is None
 
 
 def test_peak_mem_parses_mode_without_running():
@@ -135,6 +145,29 @@ def test_main_end_to_end_offline(tmp_path, tiny_factory, tiny_base_factory, monk
     assert set(res["seconds_per_scoring_pass"]) == {"fp32_gpu", "4bit", "cpu"}
     assert len(res["rows"]["cpu"]) == 1 and len(res["rows"]["cpu"][0]) == 2
     assert len(res["rows"]["cpu"][0][0]["gains"]) == 4
+
+
+def test_main_writes_default_out_with_score_batch(tmp_path, tiny_factory, tiny_base_factory,
+                                                  monkeypatch):
+    import dataclasses
+
+    import torch
+
+    import referee.engine as engine
+    import referee.model as rmodel
+
+    orig_devices, orig_build = engine.build_devices, rmodel.build_model
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(engine, "build_devices",
+                        lambda cfg: orig_devices(dataclasses.replace(cfg, infer_quant="fp32"), tiny_factory))
+    monkeypatch.setattr(rmodel, "build_model",
+                        lambda quant="fp32", device="cpu", base=None, a_seed=0:
+                            orig_build("fp32", "cpu", base=tiny_base_factory(), a_seed=a_seed))
+    monkeypatch.setattr(_ac, "_require_4bit", lambda model: None)
+    monkeypatch.setattr(_ac, "ROOT", tmp_path)
+    res = _ac.main(["--seed", "200", "--rounds", "1", "--n-batches", "1", "--score-batch", "32"])
+    out = tmp_path / "docs" / "midway" / "agreement_sb32.json"
+    assert out.exists() and res["decision"]["score_batch"] == 32
 
 
 def test_require_4bit_rejects_fp32(tiny_model):

@@ -211,3 +211,36 @@ def test_evaluate_single_pass_matches_label_loss_and_acc(tiny_factory):
             ref_l = sum(float(label_loss(model, x, devs[0].label_ids).double().sum()) for x in batches) / n
         ref_a = sum(label_acc(model, x, devs[0].label_ids) * x["label"].shape[0] for x in batches) / n
         assert loss[i] == pytest.approx(ref_l, abs=1e-9) and acc[i] == pytest.approx(ref_a, abs=1e-12)
+
+
+def test_run_script_refuses_config_with_field_flags_and_resolves_out_dir(tmp_path, capsys):
+    mod = _load_script("run")
+    p = tmp_path / "c.json"
+    RunConfig(name="x", seed=200, score_batch=128).to_json(p)
+    with pytest.raises(SystemExit):
+        mod.parse_config(["--config", str(p), "--score-batch", "64"])
+    assert "cannot be combined" in capsys.readouterr().err
+    with pytest.raises(SystemExit):
+        mod.parse_config(["--config", str(p), "--score-batch=64"])
+    assert mod.parse_config(["--config", str(p), "--allow-reserved-seed"]).score_batch == 128
+    assert mod.resolve_out_dir(RunConfig(name="x", seed=200)).out_dir == str(ROOT / "runs")
+    assert mod.resolve_out_dir(RunConfig(name="x", seed=200, out_dir=str(tmp_path))).out_dir == str(tmp_path)
+    with pytest.raises(SystemExit):
+        mod.parse_config(["--name", "x", "--seed", "200", "--arm", "median"])
+
+
+def test_plot_curves_clear_message_without_metrics(tmp_path):
+    mod = _load_script("plot_curves")
+    with pytest.raises(SystemExit, match="no config.json"):
+        mod.main([str(tmp_path)])
+    RunConfig(name="x", seed=200).to_json(tmp_path / "config.json")
+    (tmp_path / "metrics.jsonl").write_text("")
+    with pytest.raises(SystemExit, match="no rows"):
+        mod.main([str(tmp_path)])
+
+
+def test_peak_mem_uses_dev_seed():
+    from referee.seeds import DEV, is_reserved
+
+    pm = _load_script("peak_mem")
+    assert pm.DEV_SEED in DEV and not is_reserved(pm.DEV_SEED)
