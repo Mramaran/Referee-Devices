@@ -82,13 +82,20 @@ demo run check that every audit record has `present` all true (snippet in sectio
 **Node timeouts and restarts.** Every round trip waits at most `timeout` seconds
 (default 600; messages carry the same TTL). A SuperNode that crashed, was stopped or whose
 laptop slept is reported as unavailable as soon as the SuperLink marks it offline (its
-heartbeat lapses), and its device is absent from then on ("device i failed (The
-destination node is unavailable.)"). Restart it with the same command: it registers with
-a **new node id**, and before the next round the ServerApp sends it hello; if its rows and
-tokens match and the device's old node is offline, it takes the device back from that
-round on (audit note "device i rejoined as node N"). Until the SuperLink has dropped the
-old node id, the new one is ignored with "node N claims device i, which node M still
-serves" and asked again next round.
+heartbeat lapses), and its device is absent from then on (audit note
+"<phase>: device i failed (The destination node is unavailable.)", phase being `train`,
+`score` or `realised`). Restart it with the same command on the same machine: it
+registers with a **new node id**, and before the next round the ServerApp sends it hello;
+if its rows and tokens, its effective quant and its torch device (cuda/cpu) match what the
+device ran with and the device's old node is offline, it takes the device back from that
+round on (audit note "device i rejoined as node N"). Each new node id gets ONE hello: a
+node whose hello fails, mismatches, or claims a device whose old node the SuperLink still
+lists as online ("node N claims device i, which node M still serves; ignored; not asked
+again") is refused for the rest of the run. So wait until the old node is gone (the
+`--stream` log shows "<phase>: device i failed (The destination node is unavailable.)")
+before restarting; if a restart was refused, restarting it again
+gives a new node id and a new hello. Only a node that does not answer its hello within
+`timeout` is asked again before the next round.
 
 **Partition and token checks.** At `query.hello` every node reports two fingerprints:
 `split-hash` (row positions and labels of its train/val/test rows, so it catches a
@@ -242,24 +249,41 @@ the port to a network you do not control. In order of preference:
 
 **Option 1 (recommended): SSH tunnel; the SuperLink stays on 127.0.0.1.** Laptop 1 runs
 an SSH server; laptop 2 forwards its own local port 8000 to laptop 1's loopback port 8000,
-and its SuperNode talks to `127.0.0.1:8000`. Installing `openssh-server` starts `sshd` on
-every interface with password login and enables it at boot, so harden it for the demo and
-tear it down afterwards:
+and its SuperNode talks to `127.0.0.1:8000`. Installing `openssh-server` on current
+Ubuntu (22.10 and later) enables `ssh.socket`, which listens on port 22 on every interface
+and starts `sshd` on demand, with password login and at every boot. Harden it for the demo
+and tear it down afterwards (ufw must be active with default-deny, see option 2):
 
 ```bash
 # laptop 1, before the demo
 sudo apt install openssh-server
-sudo ufw allow from <laptop2-ip> to any port 22 proto tcp   # only laptop 2 (ufw active, see option 2)
-# laptop 2: key login, then switch passwords off on laptop 1
+sudo ufw allow from <laptop2-ip> to any port 22 proto tcp   # only laptop 2
+# laptop 2: key login first (while passwords still work)
 ssh-keygen -t ed25519            # if laptop 2 has no key yet
 ssh-copy-id <user>@<laptop1-ip>
-# laptop 1: in /etc/ssh/sshd_config set "PasswordAuthentication no", then
-sudo systemctl restart ssh
-# laptop 1, after the demo
-sudo systemctl disable --now ssh
+ssh <user>@<laptop1-ip> true     # must log in without a password prompt
+# laptop 1: keys only, no root login
+printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\nPermitRootLogin no\n' \
+    | sudo tee /etc/ssh/sshd_config.d/01-referee-demo.conf
+sudo sshd -t                     # config check; must print nothing
+sudo systemctl restart ssh.service
+sudo sshd -T | grep -E '^(passwordauthentication|kbdinteractiveauthentication|permitrootlogin) '
+                                 # expect: no / no / no
+
+# laptop 1, after the demo: stop and disable both the socket and the service
+sudo systemctl disable --now ssh.socket ssh.service
 sudo ufw delete allow from <laptop2-ip> to any port 22 proto tcp
+sudo rm /etc/ssh/sshd_config.d/01-referee-demo.conf
 sudo apt remove openssh-server   # if it was installed only for the demo
+sudo ss -tlnp | grep ':22 '      # expect no output
 ```
+
+sshd keeps the FIRST value it reads for each option, and the files in
+`/etc/ssh/sshd_config.d/` are read in name order before the rest of `sshd_config`, hence
+the `01-` prefix (some images ship a `50-cloud-init.conf` with `PasswordAuthentication
+yes`); the `sshd -T` line confirms the result. On Ubuntu 22.04 and earlier `ssh.socket`
+exists but is disabled and `ssh.service` is the listener; the same teardown command stops
+and disables both.
 
 Then:
 
@@ -326,9 +350,11 @@ flwr run . referee-local --stream --run-config "name='flower-referee' rounds=5"
 ```
 
 The ServerApp waits up to `wait-for-nodes` seconds (default 600) until all five nodes are
-connected, then checks that devices 0-4 each answered once with the expected rows. The
-`flwr run --stream` log must show "Waiting for nodes: 4/5" then the start of round 1, not
-more than five nodes; `nodes.json` afterwards shows device 4 with `torch_device: cpu` and
+connected, then checks that devices 0-4 each answered once with the expected rows. While
+fewer than five are connected, the `flwr run --stream` log shows the ServerApp's own line
+"Waiting for nodes: k/5 connected" every 2 s (none at all if all five were already up);
+then the "RefereeStrategy: arm=..." summary and "[ROUND 1/5]". The run must not abort
+with "two nodes claim device ..." or "only k of 5 nodes connected"; `nodes.json` afterwards shows device 4 with `torch_device: cpu` and
 `quant: fp32`.
 
 ## 6. What to record
@@ -385,11 +411,13 @@ referee protocol. `peak_rss_mb` includes imports and the model load.
 * `device i tokenises its rows differently`: the token fingerprint differs (tokenizer,
   transformers version or prompt code); reinstall from `requirements.lock.txt`, same
   commit, and delete that machine's node cache.
-* A SuperNode died or its laptop slept: restart it with the same command. Its device is
-  absent while it is down and rejoins at the next round (audit note "device i rejoined as
-  node N"); the run does not wait for it beyond `timeout`.
-* A failed ClientApp shows up as `device i failed: ...` in the `flwr run --stream` log and
-  in the audit `note`; the device is absent for that round (or the run aborts with
+* A SuperNode died or its laptop slept: once the old node is gone ("device i failed (The
+  destination node is unavailable.)"), restart it with the same command on the same
+  machine. Its device is absent while it is down and rejoins at the next round (audit note
+  "device i rejoined as node N"); the run does not wait for it beyond `timeout`. A refused
+  restart ("not asked again") needs another restart, which gets a new node id.
+* A failed ClientApp shows up as `<phase>: device i failed (<reason>)` (phase `train`,
+  `score` or `realised`) in the `flwr run --stream` log and in the audit `note`; the device is absent for that round (or the run aborts with
   `strict=true`).
 * `quant='4bit' requires CUDA`: set `infer-quant="fp32"` in that node's `--node-config`
   (or in `--run-config` for all nodes).

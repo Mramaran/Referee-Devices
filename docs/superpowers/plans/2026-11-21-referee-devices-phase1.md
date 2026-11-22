@@ -511,6 +511,7 @@ def test_agreement_detects_reversed_ranking():
 - [ ] **Step 3: Implement** the `agreement` function (in `scripts/agreement_check.py`, importable) and the three scripts.
 - [ ] **Step 4: Run, expect pass.**
 - [ ] **Step 5: Run the agreement check on an RTX laptop.** `python scripts/agreement_check.py --seed 200 --rounds 5 --out docs/midway/agreement.json`. **Decision rule:** if fp32-vs-4bit `spearman ≥ 0.8` and `ratio ≤ 0.5`, keep `infer_quant="4bit"`. Otherwise rerun with `score_batch=128`; if it still fails, set the default `infer_quant` to `"8bit"`. Write the outcome and the numbers in `docs/midway/notes.md`.
+  - Note: the script always writes the per-batch record `docs/midway/agreement_sb<score_batch>.json` (e.g. `agreement_sb64.json`, `agreement_sb128.json`), which `scripts/pilot.py` reads; `--out` only adds a copy.
 - [ ] **Step 6: Measure peaks on the no-GPU laptop** (or an RTX laptop with `CUDA_VISIBLE_DEVICES=""`). `python scripts/peak_mem.py train` and `python scripts/peak_mem.py score`; record both. If train peak ≥ 1.3 × score peak, pick a cap midway between them and run `scripts/memcap_probe.sh <cap>`; expected output: train killed, score survived. If the gap is smaller, record "table only, no live crash" in the notes. On Windows, run the same inside WSL, or use `docker run --memory <cap> --memory-swap <cap>`.
 - [ ] **Step 7: Commit.** `git commit -am "feat: referee agreement check and memory-cap probe, with results"`
 
