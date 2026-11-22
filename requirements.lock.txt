@@ -80,7 +80,6 @@ pytest==9.2.0
 python-dateutil==4.0.0
 python-dotenv==1.2.4
 pyyaml==6.0.4
--e file:///home/mrmaran/mrmaran/Hacakthon/TechFest%20IIT/Perceptron
 regex==2026.11.19
 requests==2.34.2
 rich==14.3.4

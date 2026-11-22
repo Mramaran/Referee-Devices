@@ -47,7 +47,7 @@ Before building, we close the holes in the idea that a joint panel of Optiver ju
 | **B. Harden + weak devices propose (chosen)** | A, plus inference-only devices jointly produce one extra proposal with forward passes only | Answers challenge bullet 1 literally; about a week more work; the weak proposal may earn little weight |
 | C. Reframe | New framing such as an auction or market mechanism | Reads as a pivot; discards what was shortlisted |
 
-The team chose **B**. Claude's recommendation, accepted with that choice: A is the committed scope, and the weak-device proposal is built only after the 5-seed pilot passes, and presented as a stretch goal.
+The team chose **B**. Recommendation, accepted with that choice: A is the committed scope, and the weak-device proposal is built only after the 5-seed pilot passes, and presented as a stretch goal.
 
 ## 5. The design
 
@@ -138,7 +138,7 @@ Reported for this piece (not part of the committed claim): P_w's share of applie
 
 If time runs short, cut in this order: 20 Newsgroups, cost prediction (§5.1b item 3), verify step, clipping variant, §5.2, composability run, Zeno-style and BaFFLe-style ablations. Headline arms are never cut.
 
-## 7. Calls made by Claude (not yet confirmed by the team)
+## 7. Calls made during design (not yet confirmed by the team)
 
 1. **Zeroth-order baseline (settled 21 Nov).** HO-FL's code is released at https://github.com/HKU-WILL-Lab/HO-FL (linked from arXiv 2609.39074; checked 21 Nov). Use it as the headline zeroth-order baseline, as the abstract promised. Facts from its README that shape the build:
    - It supports `--model opt`, `--dataset ag_news` with Dirichlet partitions, and the methods `fedavg`, `fedprox`, `decomfl`, `hofl`. Confirm which OPT size `opt` means; if it is not OPT-125M, point it at OPT-125M with `--model-path`.

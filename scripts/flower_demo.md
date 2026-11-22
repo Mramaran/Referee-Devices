@@ -178,14 +178,14 @@ record the real numbers (section 6) in `docs/midway/notes.md`.
 
 ## 3. Before the demo (every machine)
 
-Every machine needs the same code and the same library versions (the partition check
-aborts otherwise):
+Every machine needs the same code and the same library versions (the partition and token
+checks abort otherwise). Install as in the top-level `README.md` (a CPU-only laptop can use
+the CPU torch build described there):
 
 ```bash
 cd <repo>                                   # same git commit on both laptops
 uv venv --python 3.11 .venv
-grep -v '^-e ' requirements.lock.txt > /tmp/referee-lock.txt   # drop the editable line (absolute path)
-uv pip install --python .venv/bin/python -r /tmp/referee-lock.txt
+uv pip install --python .venv/bin/python -r requirements.lock.txt
 uv pip install --python .venv/bin/python --no-deps -e ".[dev]"
 source .venv/bin/activate            # flower-superlink/-supernode/flwr-clientapp must be on PATH
 # fetch the model and AG News into the Hugging Face cache once (needs internet)
