@@ -4,12 +4,12 @@ from __future__ import annotations
 import numpy as np
 import torch
 
-from referee.config import RunConfig
+from referee.config import ARMS, RunConfig, rows_for_arm
 from referee.mix import MixResult, solve_mix
 from referee.propose import rescale_to_median
 from referee.score import ScoreRow
 
-ARMS = ("fedavg", "uniform", "referee", "referee_trainers_only")
+__all__ = ["ARMS", "aggregate"]
 
 
 def _placeholder(w: np.ndarray, n_rows: int, note: str) -> MixResult:
@@ -18,7 +18,7 @@ def _placeholder(w: np.ndarray, n_rows: int, note: str) -> MixResult:
 
 
 def _referee_mix(rows: list[ScoreRow | None], excess: np.ndarray, k: int,
-                 cfg: RunConfig) -> MixResult:
+                 cfg: RunConfig, owner=None) -> MixResult:
     n = len(rows)
     excess = np.asarray(excess, dtype=np.float64).reshape(-1)
     if excess.shape[0] != n:
@@ -31,17 +31,18 @@ def _referee_mix(rows: list[ScoreRow | None], excess: np.ndarray, k: int,
             gains[i] = np.asarray(row.gains, dtype=np.float64)
             se[i] = np.asarray(row.se, dtype=np.float64)
             present[i] = True
-    return solve_mix(excess, gains, se, cfg.lam, cfg.tail_frac, cfg.se_cut, present)
+    return solve_mix(excess, gains, se, cfg.lam, cfg.tail_frac, cfg.se_cut, present, owners=owner)
 
 
 def aggregate(arm: str, deltas: list[torch.Tensor], n_examples: list[int],
               rows: list[ScoreRow | None], excess: np.ndarray, n_trainers: int,
-              cfg: RunConfig) -> tuple[torch.Tensor, MixResult]:
+              cfg: RunConfig, owner=None) -> tuple[torch.Tensor, MixResult]:
     """Combine ``deltas`` into one float32 update under ``arm``.
 
-    ``rows[i] is None`` means device i did not report this round. Returns the update
-    ``sum_k w_k delta_k`` (raw deltas for fedavg, median-rescaled otherwise) and the
-    ``MixResult`` holding ``w``.
+    ``rows[i] is None`` means device i did not report this round. ``owner`` (optional)
+    is the device idx of each proposal, used by the referee arms' absent-row fill rule
+    (``mix.solve_mix(owners=...)``). Returns the update ``sum_k w_k delta_k`` (raw deltas
+    for fedavg, median-rescaled otherwise) and the ``MixResult`` holding ``w``.
     """
     if arm not in ARMS:
         raise ValueError(f"unknown arm {arm!r}; expected one of {ARMS}")
@@ -61,12 +62,10 @@ def aggregate(arm: str, deltas: list[torch.Tensor], n_examples: list[int],
     elif arm == "uniform":
         mixed = rescale_to_median(deltas)
         result = _placeholder(np.full(k, 1.0 / k), len(rows), "uniform")
-    elif arm == "referee":
+    else:  # referee, referee_trainers_only
         mixed = rescale_to_median(deltas)
-        result = _referee_mix(rows, excess, k, cfg)
-    else:  # referee_trainers_only
-        mixed = rescale_to_median(deltas)
-        result = _referee_mix(rows[:n_trainers], np.asarray(excess)[:n_trainers], k, cfg)
+        sl = rows_for_arm(arm, n_trainers)
+        result = _referee_mix(rows[sl], np.asarray(excess)[sl], k, cfg, owner)
 
     update = torch.zeros(shape, dtype=torch.float32, device=deltas[0].device)
     for w_k, d in zip(result.w, mixed):

@@ -99,3 +99,115 @@ def test_run_script_parses_flags_and_config(tmp_path):
     p = tmp_path / "c.json"
     cfg.to_json(p)
     assert mod.parse_config(["--config", str(p)]) == cfg
+
+
+# ---- fixed monitor batch: excess, realised, verify ----
+
+@pytest.mark.parametrize("arm", ["referee", "uniform"])
+def test_excess_and_realised_come_from_the_monitor_batch(tmp_path, tiny_factory, arm):
+    cfg = RunConfig(name=arm, seed=200, rounds=4, arm=arm, lr=1e-2, infer_quant="fp32",
+                    out_dir=str(tmp_path))
+    d = run(cfg, base_factory=tiny_factory)
+    recs = read_audit(d / "audit.jsonl")
+    ref = np.array(recs[0]["monitor_loss"])
+    for j, rec in enumerate(recs):
+        mon = np.array(rec["monitor_loss"])
+        np.testing.assert_allclose(rec["excess"], mon - ref, atol=1e-12)
+        assert len(rec["verify"]) == cfg.n_devices and None not in rec["verify"]
+        assert len(rec["realised"]) == cfg.n_devices and None not in rec["realised"]
+        if j + 1 < len(recs):   # realised of round r = monitor at its start - at round r+1's start
+            np.testing.assert_allclose(rec["realised"], mon - np.array(recs[j + 1]["monitor_loss"]),
+                                       atol=1e-12)
+        own = rec["own_weight"]
+        assert rec["owner"] == [0, 1] and own[2:] == [0.0] * 3
+        np.testing.assert_allclose(own[:2], rec["w"], atol=1e-12)
+        assert "objective" in rec and "used_rows" in rec
+    assert recs[0]["excess"] == [0.0] * cfg.n_devices
+
+
+def test_monitor_batch_is_fixed_and_separate_from_round_rng():
+    from referee.engine import draw_round, monitor_idx
+
+    cfg = RunConfig(name="m", seed=200, score_batch=8)
+    a, b = monitor_idx(cfg, 3, 50), monitor_idx(cfg, 3, 50)
+    assert np.array_equal(a, b) and len(set(a.tolist())) == 8
+    assert not np.array_equal(a, monitor_idx(cfg, 4, 50))
+    assert len(monitor_idx(cfg, 0, 5)) == 5
+    r1, r2 = np.random.default_rng(200), np.random.default_rng(200)
+    monitor_idx(cfg, 0, 50)
+    x = draw_round(r1, cfg, [50, 60], [100, None])
+    y = draw_round(r2, cfg, [50, 60], [100, None])
+    assert all(np.array_equal(p, q) for p, q in zip(x[0], y[0]))
+
+
+def test_reference_is_never_set_from_non_finite():
+    from referee.engine import set_reference
+
+    ref = np.full(3, np.nan)
+    assert not set_reference(ref, 0, float("inf")) and np.isnan(ref[0])
+    assert not set_reference(ref, 1, None)
+    assert set_reference(ref, 2, 1.5) and ref[2] == 1.5
+    assert not set_reference(ref, 2, 2.5) and ref[2] == 1.5
+
+
+def test_server_mix_non_finite_monitor_and_sentinel_are_noted(tmp_path):
+    import torch
+
+    from referee.audit import AuditLog
+    from referee.engine import server_mix
+    from referee.score import HARM_SENTINEL, ScoreRow
+
+    cfg = RunConfig(name="x", seed=0)
+    rows = [ScoreRow(1.0, np.array([0.1, 0.2]), np.full(2, 0.01), monitor_loss=1.0) for _ in range(4)]
+    rows[2] = ScoreRow(1.0, np.array([HARM_SENTINEL, 0.2]), np.array([0.0, 0.01]), monitor_loss=float("inf"))
+    audit = AuditLog(tmp_path / "a.jsonl")
+    last = np.full(4, np.nan)
+    server_mix(1, rows, [torch.ones(3), torch.ones(3)], [0, 1], [5, 5], np.ones(4), cfg, audit,
+               torch.zeros(3), last_excess=last)
+    rec = read_audit(tmp_path / "a.jsonl")[0]
+    assert rec["excess"] == [0.0] * 4 and rec["present"][2] is True and 2 in rec["used_rows"]
+    assert "no finite excess for present devices [2]" in rec["note"]
+    assert "device 2 proposal 0" in rec["note"]
+    assert np.isnan(last[2]) and last[0] == 0.0
+    np.testing.assert_allclose(recompute_w(rec, cfg), rec["w"], atol=1e-12)
+
+
+def test_run_writes_data_info_summary_and_eval_seconds(tmp_path, tiny_factory):
+    from referee.engine import build_devices
+
+    cfg = RunConfig(name="w", seed=200, rounds=1, infer_quant="fp32", out_dir=str(tmp_path))
+    d = run(cfg, base_factory=tiny_factory)
+    info = json.loads((d / "data.json").read_text())
+    devs = build_devices(cfg, tiny_factory)
+    assert info["split_hashes"] == [x.split_hash for x in devs]
+    assert info["token_fingerprints"] == [x.token_fp() for x in devs]
+    assert info["dataset"]["source"] == "TinyFactory"
+    s = json.loads((d / "run_summary.json").read_text())
+    assert s["wall_seconds"] >= s["setup_seconds"] > 0 and s["rounds"] == 1
+    m = [json.loads(l) for l in open(d / "metrics.jsonl")]
+    assert all(x["eval_seconds"] > 0 for x in m)
+
+
+def test_evaluate_single_pass_matches_label_loss_and_acc(tiny_factory):
+    from referee.engine import _evaluate, _test_batches, build_devices
+    import torch
+
+    from referee.model import get_b, label_acc, label_loss
+
+    cfg = RunConfig(name="e", seed=200, infer_quant="fp32")
+    devs = build_devices(cfg, tiny_factory)
+    tb = _test_batches(devs, cfg, devs[0].pad_token_id)
+    model, b = devs[0].model, get_b(devs[0].model)
+    calls = []
+    h = model.register_forward_hook(lambda *a: calls.append(1))
+    try:
+        loss, acc = _evaluate(model, b, tb, devs[0].label_ids)
+    finally:
+        h.remove()
+    assert len(calls) == sum(len(x) for x in tb)
+    for i, batches in enumerate(tb):
+        n = sum(x["label"].shape[0] for x in batches)
+        with torch.no_grad():
+            ref_l = sum(float(label_loss(model, x, devs[0].label_ids).double().sum()) for x in batches) / n
+        ref_a = sum(label_acc(model, x, devs[0].label_ids) * x["label"].shape[0] for x in batches) / n
+        assert loss[i] == pytest.approx(ref_l, abs=1e-9) and acc[i] == pytest.approx(ref_a, abs=1e-12)

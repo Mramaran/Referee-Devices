@@ -1,8 +1,10 @@
 import numpy as np
+import pytest
 import torch
 
 from referee.arms import aggregate
 from referee.config import RunConfig
+from referee.propose import rescale_to_median
 from referee.score import ScoreRow
 
 
@@ -27,10 +29,6 @@ def test_trainers_only_ignores_inference_rows():
 
 
 # --- extra tests (Review Focus) ---
-import pytest
-
-from referee.propose import rescale_to_median
-
 
 def test_single_proposal_through_referee():
     d = [torch.tensor([1.0, -2.0, 0.5])]

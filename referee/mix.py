@@ -11,7 +11,7 @@ from scipy.optimize import linprog
 class MixResult:
     w: np.ndarray          # float64, length K
     predicted: np.ndarray  # float64, length N; w . gains[i] for present kept rows, NaN otherwise
-    objective: float       # full objective value at the solution, NaN when no LP was solved
+    objective: float       # full objective value at the returned (clipped) w, NaN when no LP was solved
     used_rows: np.ndarray  # int, row indices that entered the LP
     note: str
 
@@ -26,9 +26,40 @@ def _result(w, n_rows, note, objective=np.nan, used_rows=None, predicted=None) -
     )
 
 
+def objective_at(w: np.ndarray, c: np.ndarray, excess: np.ndarray, lam: float,
+                 tail_frac: float) -> float:
+    """``min_t [t + (1/(tail_frac n)) sum_i max(p_i - t, 0)] + lam mean(p)`` with
+    ``p = excess - c @ w`` (the LP objective, evaluated exactly at ``w``)."""
+    p = np.asarray(excess, dtype=np.float64) - np.asarray(c, dtype=np.float64) @ np.asarray(w, dtype=np.float64)
+    n = p.size
+    # the CVaR term is convex piecewise linear in t with breakpoints at the p_i
+    cvar = (p + np.maximum(p[None, :] - p[:, None], 0.0).sum(axis=1) / (tail_frac * n)).min()
+    return float(cvar + lam * p.mean())
+
+
+def _fill_scores(c: np.ndarray, kept: np.ndarray, owners) -> np.ndarray:
+    """Per-proposal score given to an absent row: the minimum ``c`` over present rows.
+
+    With ``owners`` (row index of each proposal's owner), the owner's own entry (the
+    Decision 4 placeholder 0, not a score) is left out of that proposal's minimum unless
+    the owner is the only present row.
+    """
+    if owners is None:
+        return c[kept].min(axis=0)
+    owners = np.asarray(owners, dtype=np.int64).reshape(-1)
+    if owners.shape[0] != c.shape[1]:
+        raise ValueError(f"owners has length {owners.shape[0]}, expected {c.shape[1]}")
+    rows = np.arange(c.shape[0])
+    fill = np.empty(c.shape[1])
+    for k, o in enumerate(owners):
+        others = kept & (rows != o)
+        fill[k] = c[others if others.any() else kept, k].min()
+    return fill
+
+
 def solve_mix(excess: np.ndarray, gains: np.ndarray, se: np.ndarray, lam: float = 1.0,
               tail_frac: float = 0.25, se_cut: float = 1.0,
-              present: np.ndarray | None = None) -> MixResult:
+              present: np.ndarray | None = None, owners=None) -> MixResult:
     """Solve for mixing weights ``w`` over K proposals scored by N devices.
 
     With ``c = gains - se_cut * se`` and ``p_i = excess_i - sum_k w_k c_ik`` over the n rows
@@ -38,7 +69,10 @@ def solve_mix(excess: np.ndarray, gains: np.ndarray, se: np.ndarray, lam: float 
     Rows, in order: a present row with any non-finite gain, se or excess is dropped; an
     absent row takes, per proposal, the minimum ``c`` over the remaining present rows and
     keeps its own ``excess`` (dropped if that is non-finite); with no present row left the
-    result is ``w = 0``. Absent rows' gains and se are never read.
+    result is ``w = 0``. Absent rows' gains and se are never read. ``owners`` (optional,
+    one row index per proposal, or -1 for none) keeps each proposal's owner row out of that
+    proposal's fill minimum (see ``_fill_scores``); ``None`` keeps the plain column minimum.
+    ``objective`` is evaluated at the returned (clipped) ``w``.
     """
     gains = np.asarray(gains, dtype=np.float64)
     se = np.asarray(se, dtype=np.float64)
@@ -67,8 +101,9 @@ def solve_mix(excess: np.ndarray, gains: np.ndarray, se: np.ndarray, lam: float 
         notes.append("no referees present")
         return _result(np.zeros(k), n_rows, "; ".join(notes))
 
-    c_present = gains[kept] - se_cut * se[kept]
-    fill = c_present.min(axis=0)
+    with np.errstate(invalid="ignore"):
+        c_all = np.where(kept[:, None], gains - se_cut * se, np.nan)
+    fill = _fill_scores(c_all, kept, owners)
     absent = ~present
     absent_bad = np.flatnonzero(absent & ~np.isfinite(excess))
     if absent_bad.size:
@@ -101,6 +136,6 @@ def solve_mix(excess: np.ndarray, gains: np.ndarray, se: np.ndarray, lam: float 
         w = w / w.sum()
     predicted = np.full(n_rows, np.nan)
     predicted[kept] = gains[kept] @ w
-    objective = res.fun + (lam / n) * e.sum()
+    objective = objective_at(w, c, e, lam, tail_frac)
     return _result(w, n_rows, "; ".join(notes), objective=objective, used_rows=used,
                    predicted=predicted)

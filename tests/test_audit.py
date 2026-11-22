@@ -5,7 +5,7 @@ import pytest
 
 from referee.audit import AuditLog, leave_one_out, read_audit, recompute_w
 from referee.config import RunConfig
-from referee.mix import MixResult, solve_mix
+from referee.mix import solve_mix
 
 
 def test_replay_reproduces_logged_weights(tmp_path):

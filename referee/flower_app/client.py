@@ -6,10 +6,13 @@ Handlers (see ``payload`` for the wire format):
   B on the row indices the server drew; an inference-only device replies with an empty
   update and ``num-examples = 0``.
 * ``@app.evaluate()`` = Score. Every device scores the median-rescaled proposals on its
-  validation batch with ``score_proposals`` and replies with the ScoreRow.
-* ``@app.query("hello")`` reports which device this node is, its split sizes and the
-  fingerprint of its rows (``split-hash``).
-* ``@app.query("realised")`` reports the validation-batch loss at the mixed B.
+  validation batch with ``score_proposals`` and replies with the ScoreRow (plus its
+  monitor-batch loss at the global B).
+* ``@app.query("hello")`` reports which device this node is, its split sizes, the
+  fingerprint of its rows (``split-hash``) and its monitor-batch loss at the b_0 it is
+  sent (the device's excess reference).
+* ``@app.query("realised")`` reports the scoring batch's loss at the mixed B (verify
+  step) and, when asked (last round), the monitor-batch loss at the mixed B.
 
 Which device a node is comes from ``context.node_config["device-idx"]`` (SuperNode flag
 ``--node-config "device-idx=4"``); ``node_config["infer-quant"]`` optionally overrides the
@@ -36,8 +39,8 @@ from flwr.app import ArrayRecord, ConfigRecord, Context, Message, RecordDict
 from flwr.clientapp import ClientApp
 
 from referee.config import RunConfig
-from referee.engine import (Device, build_node_device, device_loss_at, device_propose,
-                            device_score)
+from referee.engine import (Device, build_node_device, device_loss_at, device_monitor_loss,
+                            device_propose, device_score)
 from referee.flower_app.payload import (NODE_IDX_KEY, NODE_QUANT_KEY, array_to_vec, metrics,
                                         record_cfg, record_vectors, score_row_record,
                                         vec_to_array)
@@ -77,12 +80,17 @@ def make_client_app(get_device: DeviceProvider) -> ClientApp:
 
     @app.query("hello")
     def hello(msg: Message, context: Context) -> Message:
-        _cfg, d, setup = _device(msg, context)
+        cfg, d, setup = _device(msg, context)
+        t0 = time.perf_counter()
+        b0 = array_to_vec(msg.content["global"]["b"])
+        monitor = device_monitor_loss(d, b0, cfg)
+        compute = time.perf_counter() - t0
         node = ConfigRecord({"device-idx": int(d.idx), "is-trainer": bool(d.is_trainer),
                              "n-val": int(len(d.val)),
                              "n-train": int(len(d.train)) if d.is_trainer else 0,
-                             "split-hash": str(d.split_hash or "")})
-        return Message(RecordDict({"node": node, "metrics": metrics(**_stats(setup, 0.0))}),
+                             "split-hash": str(d.split_hash or ""),
+                             "monitor-loss": float(monitor)})
+        return Message(RecordDict({"node": node, "metrics": metrics(**_stats(setup, compute))}),
                        reply_to=msg)
 
     @app.train()
@@ -105,13 +113,13 @@ def make_client_app(get_device: DeviceProvider) -> ClientApp:
 
     @app.evaluate()
     def score(msg: Message, context: Context) -> Message:
-        _cfg, d, setup = _device(msg, context)
+        cfg, d, setup = _device(msg, context)
         t0 = time.perf_counter()
         b = array_to_vec(msg.content["global"]["b"])
         scored = record_vectors(msg.content["proposals"])
         own = int(msg.content["own"]["own-idx"])
         val_idx = msg.content["draw"]["val-idx"].numpy()
-        row = device_score(d, b, scored, val_idx, own if own >= 0 else None)
+        row = device_score(d, b, scored, val_idx, own if own >= 0 else None, cfg)
         compute = time.perf_counter() - t0
         return Message(RecordDict({"score": score_row_record(row),
                                    "metrics": metrics(**_stats(setup, compute))}),
@@ -119,12 +127,15 @@ def make_client_app(get_device: DeviceProvider) -> ClientApp:
 
     @app.query("realised")
     def realised(msg: Message, context: Context) -> Message:
-        _cfg, d, setup = _device(msg, context)
+        cfg, d, setup = _device(msg, context)
         t0 = time.perf_counter()
         b_new = array_to_vec(msg.content["global"]["b"])
         loss = device_loss_at(d, b_new, msg.content["draw"]["val-idx"].numpy())
+        extra = {}
+        if int(msg.content["realised"]["monitor"]):
+            extra["monitor-loss"] = float(device_monitor_loss(d, b_new, cfg))
         compute = time.perf_counter() - t0
-        return Message(RecordDict({"metrics": metrics(loss=float(loss),
+        return Message(RecordDict({"metrics": metrics(loss=float(loss), **extra,
                                                       **_stats(setup, compute))}),
                        reply_to=msg)
 

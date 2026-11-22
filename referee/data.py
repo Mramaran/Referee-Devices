@@ -8,8 +8,13 @@ from pathlib import Path
 
 import numpy as np
 
-PROMPT_PREFIX = "Article: "
+# Decision 5 prompt "Article: {text}\nTopic:". The prefix is tokenised without its
+# trailing space and the body as " " + text, so the space merges into the first body
+# token exactly as when the whole prompt is tokenised at once (byte-level BPE).
+PROMPT_PREFIX = "Article:"
 PROMPT_SUFFIX = "\nTopic:"
+AGNEWS_SOURCE = "fancyzhx/ag_news"
+NODE_CACHE_LAYOUT = 2  # bump when the cached rows' tokenisation changes
 
 
 def partition(labels: np.ndarray, n_devices: int, alpha: float, big_share: float,
@@ -56,11 +61,37 @@ def split_device(idx: np.ndarray, seed: int) -> dict[str, np.ndarray]:
 
 
 def _hf_agnews():
+    """AG News from the Hugging Face hub (``AGNEWS_SOURCE``); no silent fallback."""
     from datasets import load_dataset
+
+    return load_dataset(AGNEWS_SOURCE)
+
+
+def dataset_source(raw) -> dict:
+    """Which AG News copy was loaded: hub id, the cached revision directory and row counts."""
+    out = {"source": AGNEWS_SOURCE}
     try:
-        return load_dataset("fancyzhx/ag_news")
-    except Exception:
-        return load_dataset("ag_news")
+        train = raw["train"]
+        files = getattr(train, "cache_files", None) or []
+        if files:
+            out["revision"] = Path(files[0]["filename"]).parent.name
+        out["num_rows"] = {k: len(raw[k]) for k in raw}
+        version = getattr(getattr(train, "info", None), "version", None)
+        out["version"] = None if version is None else str(version)
+    except Exception:  # noqa: BLE001 - provenance only
+        pass
+    return out
+
+
+def token_fingerprint(*datasets) -> str:
+    """sha256 (16 hex) of the ``input_ids`` of the given tokenised datasets, in order."""
+    h = hashlib.sha256()
+    for ds in datasets:
+        h.update(b"|")
+        for ids in ds["input_ids"]:
+            h.update(np.asarray(ids, dtype=np.int64).tobytes())
+            h.update(b";")
+    return h.hexdigest()[:16]
 
 
 def _tokenize(ds, tokenizer, max_len: int):
@@ -72,7 +103,7 @@ def _tokenize(ds, tokenizer, max_len: int):
     budget = max(max_len - len(bos) - len(prefix) - len(suffix), 1)
     ids_list, labels = [], []
     for text, label in zip(ds["text"], ds["label"]):
-        body = tokenizer(text, add_special_tokens=False)["input_ids"][:budget]
+        body = tokenizer(" " + text, add_special_tokens=False)["input_ids"][:budget]
         ids_list.append(bos + prefix + body + suffix)
         labels.append(int(label))
     return Dataset.from_dict({
@@ -82,13 +113,18 @@ def _tokenize(ds, tokenizer, max_len: int):
     })
 
 
-def load_agnews(cfg, tokenizer):
+def load_agnews(cfg, tokenizer, raw=None, with_test: bool = True):
     """Return (train, test) tokenised with prompt 'Article: {text}\\nTopic:'.
-    The article body is truncated so the trailing '\\nTopic:' is always kept."""
-    raw = _hf_agnews()
+    The article body is truncated so the trailing '\\nTopic:' is always kept. With
+    ``with_test=False`` the official test split (unused in Phase 1) is not tokenised and
+    ``None`` is returned in its place; the train rows are the same either way."""
+    raw = _hf_agnews() if raw is None else raw
     rng = np.random.default_rng(cfg.seed)
     out = []
     for split, cap in (("train", cfg.max_train), ("test", cfg.max_test)):
+        if split == "test" and not with_test:
+            out.append(None)
+            continue
         d = raw[split]
         n = len(d)
         pick = np.sort(rng.permutation(n)[:min(cap, n)])
@@ -102,6 +138,12 @@ def train_pick(cfg, n_rows: int) -> np.ndarray:
     """Rows of the official train split that ``load_agnews`` keeps (its first draw)."""
     rng = np.random.default_rng(cfg.seed)
     return np.sort(rng.permutation(n_rows)[:min(cfg.max_train, n_rows)])
+
+
+def train_labels(cfg, raw_train=None) -> np.ndarray:
+    """Labels of the training rows ``load_agnews`` keeps, in its order (no tokenising)."""
+    raw = raw_train if raw_train is not None else _hf_agnews()["train"]
+    return np.asarray(raw["label"])[train_pick(cfg, len(raw))]
 
 
 def split_hash(split: dict[str, np.ndarray], labels: np.ndarray) -> str:
@@ -124,7 +166,7 @@ def node_cache_key(cfg, idx: int, tokenizer) -> str:
                                            "big_share", "max_train", "max_len")}
     fields.update(idx=int(idx), tokenizer=str(getattr(tokenizer, "name_or_path", type(tokenizer))),
                   transformers=transformers.__version__, datasets=datasets.__version__,
-                  prompt=[PROMPT_PREFIX, PROMPT_SUFFIX], layout=1)
+                  prompt=[PROMPT_PREFIX, PROMPT_SUFFIX], layout=NODE_CACHE_LAYOUT)
     return hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()[:24]
 
 

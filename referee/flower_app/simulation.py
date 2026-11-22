@@ -105,7 +105,7 @@ def run_flower_simulation(cfg: RunConfig, base_factory=None,
     (tests) wraps the ClientApp, e.g. to inject failures.
     """
     rng, d = begin_run(cfg)
-    devices, fp32_model = _setup(cfg, base_factory)
+    devices, fp32_model, _source = _setup(cfg, base_factory)
     label_ids = devices[0].label_ids
     test_batches = _test_batches(devices, cfg, devices[0].pad_token_id)
 

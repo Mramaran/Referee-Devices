@@ -6,15 +6,16 @@ from pathlib import Path
 
 import numpy as np
 
+from referee.config import rows_for_arm
 from referee.mix import MixResult, solve_mix
 
 
-def leave_one_out(excess, gains, se, cfg, present=None) -> np.ndarray:
+def leave_one_out(excess, gains, se, cfg, present=None, owners=None) -> np.ndarray:
     """L1 change in ``w`` when each present device is additionally marked absent."""
     excess = np.asarray(excess, dtype=float)
     n = np.asarray(gains).shape[0]
     pres = np.ones(n, dtype=bool) if present is None else np.asarray(present, dtype=bool).copy()
-    kw = dict(lam=cfg.lam, tail_frac=cfg.tail_frac, se_cut=cfg.se_cut)
+    kw = dict(lam=cfg.lam, tail_frac=cfg.tail_frac, se_cut=cfg.se_cut, owners=owners)
     w_full = solve_mix(excess, gains, se, present=pres, **kw).w
     out = np.zeros(n)
     for i in range(n):
@@ -54,7 +55,10 @@ class AuditLog:
             f.write(json.dumps(_clean(rec), allow_nan=False) + "\n")
             f.flush()
 
-    def write(self, round, mix: MixResult, excess, gains, se, loo, proposer_norms, present=None) -> None:
+    def write(self, round, mix: MixResult, excess, gains, se, loo, proposer_norms, present=None,
+              **extra) -> None:
+        """One round's record. ``extra`` (e.g. ``owner``, ``own_weight``, ``monitor_loss``)
+        is written as further keys."""
         w = np.asarray(mix.w, dtype=float)
         excess = np.asarray(excess, dtype=float)
         total = float(w.sum())
@@ -66,11 +70,23 @@ class AuditLog:
             "excess": excess, "gains": np.asarray(gains, dtype=float), "se": np.asarray(se, dtype=float),
             "predicted": np.asarray(mix.predicted, dtype=float), "loo": np.asarray(loo, dtype=float),
             "note": mix.note, "proposer_norms": np.asarray(proposer_norms, dtype=float),
-            "present": pres,
+            "present": pres, "objective": mix.objective,
+            "used_rows": np.asarray(mix.used_rows, dtype=int), **extra,
         })
 
+    def set_fields(self, round, **fields) -> None:
+        """Append further keys for ``round`` (merged by ``read_audit``)."""
+        self._append({"round": int(round), **fields})
+
     def set_realised(self, round, realised) -> None:
-        self._append({"round": int(round), "realised": np.asarray(realised, dtype=float)})
+        """Realised gain per device: monitor-batch loss before minus after round ``round``'s
+        update (NaN where either side is missing)."""
+        self.set_fields(round, realised=np.asarray(realised, dtype=float))
+
+    def set_verify(self, round, verify) -> None:
+        """Verify step per device: the chosen mix scored on the round's own scoring batch
+        (base loss minus the same batch's loss at the new B)."""
+        self.set_fields(round, verify=np.asarray(verify, dtype=float))
 
 
 def read_audit(path) -> list[dict]:
@@ -90,8 +106,8 @@ def recompute_w(record: dict, cfg) -> np.ndarray:
     gains = np.asarray(record["gains"], dtype=float)
     se = np.asarray(record["se"], dtype=float)
     present = np.asarray(record.get("present", [True] * len(excess)), dtype=bool)
-    if cfg.arm == "referee_trainers_only":
-        m = cfg.n_trainers
-        excess, gains, se, present = excess[:m], gains[:m], se[:m], present[:m]
+    owner = record.get("owner")
+    sl = rows_for_arm(cfg.arm, cfg.n_trainers)
+    excess, gains, se, present = excess[sl], gains[sl], se[sl], present[sl]
     return solve_mix(excess, gains, se, lam=cfg.lam, tail_frac=cfg.tail_frac,
-                     se_cut=cfg.se_cut, present=present).w
+                     se_cut=cfg.se_cut, present=present, owners=owner).w

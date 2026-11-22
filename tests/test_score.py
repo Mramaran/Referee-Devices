@@ -82,3 +82,16 @@ def test_restores_on_error(tiny_model, make_batch, label_ids):
 def test_scorerow_positional():
     r = ScoreRow(0, np.array([0, 0.0]), np.zeros(2))
     assert r.gains.shape == (2,)
+
+
+def test_non_finite_proposal_loss_gets_sentinel_gain(tiny_model, make_batch, label_ids):
+    from referee.score import HARM_SENTINEL
+
+    b0 = get_b(tiny_model).clone()
+    bad = torch.full_like(b0, float("inf"))
+    row = score_proposals(tiny_model, b0, [bad, torch.randn_like(b0) * 0.01],
+                          make_batch(8, 0), label_ids)
+    assert row.gains[0] == HARM_SENTINEL and row.se[0] == 0
+    assert np.isfinite(row.gains[1]) and np.isfinite(row.se[1]) and np.isfinite(row.base_loss)
+    assert torch.equal(get_b(tiny_model), b0)
+    assert np.isnan(row.monitor_loss)          # only the engine's device_score fills it

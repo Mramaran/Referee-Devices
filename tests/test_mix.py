@@ -1,6 +1,6 @@
 import numpy as np
 
-from referee.mix import MixResult, solve_mix
+from referee.mix import solve_mix
 
 Z = lambda n, k: np.zeros((n, k))
 
@@ -140,3 +140,33 @@ def test_objective_matches_brute_force_formula():
         for _ in range(200):
             v = rng.dirichlet(np.ones(k + 1))[:k]
             assert _brute_objective(v, c, e, lam, tail) >= r.objective - 1e-7
+
+
+def test_owner_placeholder_left_out_of_absent_fill():
+    # row 0 owns proposal 0, row 1 owns proposal 1: their own entries are placeholder 0s
+    g = np.array([[0.0, 2.0], [1.0, 0.0], [np.nan, np.nan]])
+    present = np.array([True, True, False])
+    excess = np.array([0.0, 0.0, 3.0])
+    r = solve_mix(excess, g, Z(3, 2), present=present, owners=[0, 1])
+    explicit = solve_mix(excess, np.array([[0.0, 2.0], [1.0, 0.0], [1.0, 2.0]]), Z(3, 2))
+    assert np.allclose(r.w, explicit.w, atol=1e-9)
+    plain = solve_mix(excess, g, Z(3, 2), present=present)          # default: column minima [0, 0]
+    zeros = solve_mix(excess, np.array([[0.0, 2.0], [1.0, 0.0], [0.0, 0.0]]), Z(3, 2))
+    assert np.allclose(plain.w, zeros.w, atol=1e-9)
+
+
+def test_owner_only_present_row_falls_back_to_owner():
+    g = np.array([[0.0, 1.0], [np.nan, np.nan]])
+    r = solve_mix(np.zeros(2), g, Z(2, 2), present=np.array([True, False]), owners=[0, 1])
+    explicit = solve_mix(np.zeros(2), np.array([[0.0, 1.0], [0.0, 1.0]]), Z(2, 2))
+    assert np.allclose(r.w, explicit.w, atol=1e-9)
+
+
+def test_objective_is_evaluated_at_returned_w():
+    from referee.mix import objective_at
+
+    rng = np.random.default_rng(4)
+    for _ in range(10):
+        g, se, e = rng.normal(size=(6, 3)), rng.random((6, 3)) * 0.1, rng.normal(size=6)
+        r = solve_mix(e, g, se)
+        assert np.isclose(r.objective, objective_at(r.w, g - se, e, 1.0, 0.25), atol=1e-12)

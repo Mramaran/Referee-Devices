@@ -48,10 +48,12 @@ def _assert_same_run(e, f):
     ea, fa = read_audit(e / "audit.jsonl"), read_audit(f / "audit.jsonl")
     assert len(ea) == len(fa) > 0
     for x, y in zip(ea, fa):
-        for key in ("w", "excess", "gains", "se", "loo", "realised", "proposer_norms"):
+        for key in ("w", "excess", "gains", "se", "loo", "realised", "verify", "monitor_loss",
+                    "own_weight", "objective", "proposer_norms"):
             np.testing.assert_allclose(np.asarray(x[key], dtype=float),
                                        np.asarray(y[key], dtype=float), atol=1e-9, err_msg=key)
-        assert x["present"] == y["present"] and x["note"] == y["note"]
+        for key in ("present", "note", "owner", "used_rows"):
+            assert x[key] == y[key], key
     em, fm = _metrics(e), _metrics(f)
     assert [m["round"] for m in em] == [m["round"] for m in fm]
     for x, y in zip(em, fm):

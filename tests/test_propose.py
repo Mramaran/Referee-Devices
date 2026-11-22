@@ -1,6 +1,5 @@
 import math
 
-import numpy as np
 import torch
 
 from referee.model import get_b, label_loss, set_b
@@ -66,3 +65,18 @@ def test_short_iterable_stops_early(tiny_model, make_batch, label_ids):
     b0 = get_b(tiny_model).clone()
     d = train_proposal(tiny_model, b0, [make_batch(8, 1)], steps=10, lr=1e-2, label_ids=label_ids)
     assert d.norm() > 0
+
+
+def test_restores_b_on_exception(tiny_model, make_batch, label_ids):
+    import pytest
+
+    b0 = get_b(tiny_model).clone()
+
+    def batches():
+        yield make_batch(8, 1)
+        raise RuntimeError("batch source failed")
+
+    with pytest.raises(RuntimeError, match="batch source failed"):
+        train_proposal(tiny_model, b0, batches(), steps=5, lr=1e-2, label_ids=label_ids)
+    assert torch.equal(get_b(tiny_model), b0)
+    assert all(p.grad is None for p in tiny_model.parameters())

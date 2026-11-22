@@ -3,7 +3,9 @@
 Per round: ``configure_train`` / ``aggregate_train`` = Propose, ``configure_evaluate`` /
 ``aggregate_evaluate`` = Score + Mix (calls ``aggregate`` through ``engine.server_mix``,
 writes the audit record, updates global B), then a ``query.realised`` round trip for the
-realised gain, then the test metrics line. ``audit.jsonl`` and ``metrics.jsonl`` have the
+verify step (and, in the last round, the realised gain), then the test metrics line.
+Excess and realised gain come from each device's fixed monitor batch (``engine.monitor_idx``);
+its reference, the monitor loss at b_0, is reported at hello. ``audit.jsonl`` and ``metrics.jsonl`` have the
 engine's exact format.
 
 Determinism and parity with ``engine.run``: the strategy owns the round RNG
@@ -34,7 +36,8 @@ from flwr.supercore import log
 
 from referee.audit import AuditLog
 from referee.config import RunConfig
-from referee.engine import draw_round, own_index, realised_gain, screen_proposal, server_mix
+from referee.engine import (draw_round, finish_realised, own_index, screen_proposal, server_mix,
+                            set_reference, verify_gain)
 from referee.flower_app.payload import (HELLO, REALISED, SCORE, TRAIN, array_to_vec,
                                         cfg_record, index_record, record_score_row,
                                         vec_to_array, vectors_record)
@@ -74,6 +77,9 @@ class RefereeStrategy(Strategy):
         self.audit = AuditLog(self.run_dir / "audit.jsonl")
         self.excess_state = np.full(cfg.n_devices, np.nan)
         self.last_excess = np.full(cfg.n_devices, np.nan)
+        self.last_monitor = np.full(cfg.n_devices, np.nan)
+        self.b0: torch.Tensor | None = None
+        self.num_rounds = cfg.rounds
         self.node_of: dict[int, int] = {}      # device idx -> Flower node id
         self.idx_of: dict[int, int] = {}       # Flower node id -> device idx
         self.n_val: list[int] = []
@@ -132,6 +138,10 @@ class RefereeStrategy(Strategy):
 
     # ---- handshake ----
 
+    def _hello_content(self) -> RecordDict:
+        """Hello carries b_0: the node replies with its monitor loss there (its reference)."""
+        return self._content(**{"global": ArrayRecord({"b": vec_to_array(self.b0)})})
+
     def connect(self, grid: Grid) -> None:
         """Wait for ``n_devices`` nodes and learn which device each one is."""
         n = self.cfg.n_devices
@@ -144,7 +154,7 @@ class RefereeStrategy(Strategy):
             time.sleep(2.0)
         if len(node_ids) < n:
             raise RuntimeError(f"only {len(node_ids)} of {n} nodes connected")
-        hello = [Message(self._content(), nid, HELLO, group_id="0") for nid in node_ids]
+        hello = [Message(self._hello_content(), nid, HELLO, group_id="0") for nid in node_ids]
         replies = self._send(grid, hello)
         sizes: dict[int, tuple[int, int | None]] = {}
         for rep in replies:
@@ -165,6 +175,7 @@ class RefereeStrategy(Strategy):
                     "and the same run config")
             self.node_of[idx] = rep.metadata.src_node_id
             self.idx_of[rep.metadata.src_node_id] = idx
+            set_reference(self.excess_state, idx, float(node["monitor-loss"]))
             sizes[idx] = (int(node["n-val"]), int(node["n-train"]) if node["is-trainer"] else None)
         if sorted(sizes) != list(range(n)):
             raise RuntimeError(f"devices {sorted(set(range(n)) - set(sizes))} did not answer")
@@ -258,27 +269,47 @@ class RefereeStrategy(Strategy):
                                        for i in range(self.cfg.n_devices)]
         b_new = server_mix(server_round, rows, r["raw"], r["owner"], r["n_examples"],
                            self.excess_state, self.cfg, self.audit, r["b"], notes,
-                           last_excess=self.last_excess)
+                           last_excess=self.last_excess, last_monitor=self.last_monitor)
         r["rows"] = rows
         self.b = b_new
         return MetricRecord({"scored": sum(row is not None for row in rows)})
 
     # ---- realised gain ----
 
+    def _last_round(self, server_round: int) -> bool:
+        return server_round == self.num_rounds
+
     def configure_realised(self, server_round: int) -> list[Message]:
         b = ArrayRecord({"b": vec_to_array(self.b)})
+        flag = ConfigRecord({"monitor": int(self._last_round(server_round))})
         return [self._msg(idx, REALISED, server_round, self._content(
-                    **{"global": b, "draw": index_record(**{"val-idx": self._round["val_idx"][idx]})}))
+                    **{"global": b, "realised": flag,
+                       "draw": index_record(**{"val-idx": self._round["val_idx"][idx]})}))
                 for idx in range(self.cfg.n_devices)]
 
     def aggregate_realised(self, server_round: int, replies: Iterable[Message]) -> None:
-        good = self._by_idx(replies, "realised", server_round, range(self.cfg.n_devices), [])
+        """Verify step for every round; in the last round also its realised gain."""
+        notes: list[str] = []
+        good = self._by_idx(replies, "realised", server_round, range(self.cfg.n_devices), notes)
         self._node_stats(server_round, "realised", good)
-        realised = np.full(self.cfg.n_devices, np.nan)
+        n = self.cfg.n_devices
+        verify, after = np.full(n, np.nan), np.full(n, np.nan)
+        last = self._last_round(server_round)
         for idx, row in enumerate(self._round["rows"]):
-            loss = good[idx].content["metrics"].get("loss") if idx in good else None
-            realised[idx] = realised_gain(row, None if loss is None else float(loss))
-        self.audit.set_realised(server_round, realised)
+            if idx not in good:
+                continue
+            try:
+                m = good[idx].content["metrics"]
+                verify[idx] = verify_gain(row, float(m["loss"]))
+                if last:
+                    after[idx] = float(m["monitor-loss"])
+            except (KeyError, ValueError, TypeError) as ex:
+                self._problem(notes, f"realised: malformed reply from device {idx} ({ex!r})")
+        self.audit.set_verify(server_round, verify)
+        if last:
+            finish_realised(server_round, self.last_monitor, after, self.audit)
+        if notes:
+            self.audit.set_fields(server_round, realised_note="; ".join(notes))
 
     def summary(self) -> None:
         log(INFO, "RefereeStrategy: arm=%s, %s trainers + %s inference-only, %s rounds, "
@@ -304,6 +335,8 @@ class RefereeStrategy(Strategy):
         train_config = ConfigRecord() if train_config is None else train_config
         evaluate_config = ConfigRecord() if evaluate_config is None else evaluate_config
         self.b = array_to_vec(initial_arrays["b"])
+        self.b0 = self.b.clone()
+        self.num_rounds = num_rounds
         result = Result(arrays=initial_arrays)
         self.connect(grid)
         if self.on_round_end:
