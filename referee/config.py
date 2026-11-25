@@ -24,7 +24,7 @@ class RunConfig:
     n_infer_only: int = 3
     rounds: int = 30
     local_steps: list[int] | None = None  # None -> 20 for device 0, 10 for others
-    lr: float = 5e-4
+    lr: float = 1e-4
     train_batch: int = 16
     score_batch: int = 64
     max_len: int = 128

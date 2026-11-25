@@ -1,0 +1,45 @@
+# Midway notes
+
+## mv5: first real 5-node run (Task 7 Step 5)
+
+- Command: `python scripts/run.py --name mv5 --seed 200 --arm referee`
+- Hardware: RTX 4060 Laptop 8 GB, driver 595.99. Wall time 757 s (setup 51 s), 30 rounds.
+- Config: defaults (lr 5e-4, rounds 30, score_batch 64, 4-bit referees, 2 trainers + 3 infer-only).
+- Round 0 -> 1: mean test accuracy 0.57 -> 0.87 (per device 0.86 / 0.83 / 0.84 / 0.91 / 0.91).
+- After round 1 the referee applied an update only once more (round 16, w=[1,0]):
+  **28 of 30 rounds were no-update**. Final per-device accuracy 0.86 / 0.83 / 0.83 / 0.84 / 0.95.
+  Round 16 traded device 3 (0.91 -> 0.84) for device 4 (0.91 -> 0.95).
+- Why it stalls: every round, each proposal hurts some device on the scoring batch.
+  Trainer 1's proposal costs devices 0, 2 and 4 between 1 and 3.8 nats (non-IID overshoot),
+  and trainer 0's gains are small and within about 1 se. The worst-off objective then
+  picks w=0.
+- Plots: `runs/mv5/curves.png`.
+
+## mv5_lr1e-4: lower learning rate (dev seed 200)
+
+- Command: `python scripts/run.py --name mv5_lr1e-4 --seed 200 --arm referee --lr 1e-4`; wall 754 s.
+- Updates applied in 7 of 30 rounds (rounds 1-4, 9 with w=0.55, 10, 17), against 2 for mv5.
+  Trainer 1's proposal was never accepted in either run (w[1] = 0 every round).
+- Accuracy climbs gradually instead of in one jump: mean 0.565 -> 0.78 (r1) -> 0.86 (r5) -> 0.880 (r10-15),
+  worst device 0.843 at r10-15 (mv5: mean 0.872, worst 0.835).
+- Round 17 update lowered the worst device on test (device 1: 0.843 -> 0.812), so the final
+  worst device (0.812) is below mv5's (0.834). The scoring batch did not predict that.
+- Still stalls after round 10. One seed, no noise floor yet: differences of about 0.01 are not
+  conclusive.
+- Plots: `runs/mv5_lr1e-4/curves.png`.
+
+## mv5_lr1e-4_sb128: lower lr and scoring batch 128 (dev seed 200)
+
+- Command: `python scripts/run.py --name mv5_lr1e-4_sb128 --seed 200 --arm referee --lr 1e-4 --score-batch 128`.
+- Stopped by hand after round 29 of 30 (GPU needed elsewhere), so no `run_summary.json` or curves.
+- Updates applied in 7 of 29 rounds (1-5, 7, 18). Trainer 1's proposal was again never accepted.
+- At round 29: mean test accuracy 0.883, worst device 0.849. Best of the three dev runs on both
+  (mv5: 0.863 / 0.834, mv5_lr1e-4: 0.878 / 0.812), but one seed only.
+- The no-update share is still about 0.76, far above the stall rule's 0.30, so the stall check
+  is expected to push score_batch to 256.
+
+## Decision: lr 1e-4
+
+- `RunConfig.lr` and `[tool.flwr.app.config] lr` set to 1e-4 (was 5e-4). Full test suite passes.
+- score_batch stays 64 in the code until the agreement check and stall check settle it
+  (see `docs/midway/PILOT_RUNBOOK.md`).
