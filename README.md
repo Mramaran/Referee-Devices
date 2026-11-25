@@ -90,6 +90,9 @@ The tests use a tiny random OPT and synthetic data only (no download, no GPU).
 
 ## The user steps, in order
 
+**Next up (pilot):** follow `docs/midway/PILOT_RUNBOOK.md`. It has the full setup, the
+decisions taken so far (lr = 1e-4), and the remaining steps with times and expected load.
+
 Run every command below from the repository root with the environment activated
 (`source .venv/bin/activate`); `python` and `flwr` then refer to `.venv/bin/python` and
 `.venv/bin/flwr`. Seeds: 200-201 for development and tuning, 100-104 for the pilot only,
