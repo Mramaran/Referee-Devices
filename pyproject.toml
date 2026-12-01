@@ -58,6 +58,7 @@ lam = 1.0
 tail-frac = 0.25
 se-cut = 1.0
 infer-quant = "4bit"
+step-scales = "1"
 max-train = 20000
 max-test = 4000
 out-dir = "runs"

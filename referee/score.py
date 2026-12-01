@@ -24,12 +24,12 @@ class ScoreRow:
 
 
 def score_proposals(model, b_global: torch.Tensor, deltas: list[torch.Tensor], batch: dict,
-                    label_ids: list[int], own_idx: int | None = None) -> ScoreRow:
+                    label_ids: list[int], own_idx=None) -> ScoreRow:
     """Score each proposal by the paired per-example loss reduction vs ``b_global``.
 
     ``gains[k] = mean(loss_base - loss_k)`` and
-    ``se[k] = std(loss_base - loss_k, ddof=1) / sqrt(n)``. ``own_idx`` gets gain 0 and
-    se 0 with no forward pass. With n < 2 examples the se is NaN (callers drop
+    ``se[k] = std(loss_base - loss_k, ddof=1) / sqrt(n)``. ``own_idx`` (one index or
+    several) gets gain 0 and se 0 with no forward pass. With n < 2 examples the se is NaN (callers drop
     non-finite rows). If every base loss is finite but a proposal's loss is not, that
     proposal gets ``gains[k] = HARM_SENTINEL`` and se 0 (the row is kept). The model is
     restored to ``b_global`` afterwards.
@@ -38,6 +38,7 @@ def score_proposals(model, b_global: torch.Tensor, deltas: list[torch.Tensor], b
     gains = np.zeros(k_total, dtype=np.float64)
     se = np.zeros(k_total, dtype=np.float64)
     b_base = b_global.detach().clone()
+    own = set() if own_idx is None else ({int(own_idx)} if np.isscalar(own_idx) else {int(j) for j in own_idx})
     try:
         with torch.no_grad():
             set_b(model, b_base)
@@ -45,7 +46,7 @@ def score_proposals(model, b_global: torch.Tensor, deltas: list[torch.Tensor], b
             n = loss_base.shape[0]
             base_finite = bool(np.isfinite(loss_base).all())
             for k, delta in enumerate(deltas):
-                if own_idx is not None and k == own_idx:
+                if k in own:
                     continue
                 set_b(model, b_base + delta)
                 loss_k = label_loss(model, batch, label_ids).detach().double().cpu().numpy()

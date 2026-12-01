@@ -22,7 +22,7 @@ from referee.data import (_hf_agnews, dataset_source, load_agnews, node_datasets
 from referee.mix import MixResult
 from referee.model import (MODEL_NAME, _label_logits, build_model, get_b, label_loss,
                            label_token_ids, set_b)
-from referee.propose import rescale_to_median, train_proposal
+from referee.propose import expand_scales, rescale_to_median, train_proposal
 from referee.score import HARM_SENTINEL, ScoreRow, score_proposals
 
 
@@ -268,7 +268,7 @@ def device_monitor_loss(d: Device, b: torch.Tensor, cfg: RunConfig) -> float:
 
 
 def device_score(d: Device, b_global: torch.Tensor, scored: list[torch.Tensor],
-                 val_idx: np.ndarray, own_idx: int | None, cfg: RunConfig | None = None) -> ScoreRow:
+                 val_idx: np.ndarray, own_idx, cfg: RunConfig | None = None) -> ScoreRow:
     """Device side of Score: paired gains of ``scored`` on the device's validation batch.
 
     With ``cfg`` the row also carries ``monitor_loss`` at ``b_global`` (one more forward
@@ -303,6 +303,17 @@ def screen_proposal(idx: int, delta: torch.Tensor, notes: list[str],
         notes.append(f"dropped non-finite proposal from device {idx}")
         return False
     return True
+
+
+def round_scales(cfg: RunConfig) -> tuple[float, ...]:
+    """The step ladder of this run: ``cfg.scales`` for the referee arms, full size only
+    for the others (their mix reads no scores, so they are unchanged by the ladder)."""
+    return cfg.scales if cfg.arm in ("referee", "referee_trainers_only") else (1.0,)
+
+
+def own_columns(col_owner: list[int], idx: int) -> list[int] | None:
+    """Columns (proposal x scale) that are device ``idx``'s own proposal, or None."""
+    return [j for j, o in enumerate(col_owner) if o == idx] or None
 
 
 def own_index(owner: list[int], idx: int) -> int | None:
@@ -355,7 +366,9 @@ def server_mix(r: int, rows: list[ScoreRow | None], raw: list[torch.Tensor], own
     given and ``r > 1`` the realised gain of round ``r - 1`` (monitor loss at its start
     minus at its end, i.e. at this round's start) is written to the audit log.
     """
-    n, k = len(rows), len(raw)
+    scales = round_scales(cfg)
+    col_owner = expand_scales(list(owner), scales)   # one entry per scored column
+    n, k = len(rows), len(col_owner)
     notes = list(notes)
     present = np.array([row is not None for row in rows], dtype=bool)
     gains = np.full((n, k), np.nan)
@@ -389,18 +402,18 @@ def server_mix(r: int, rows: list[ScoreRow | None], raw: list[torch.Tensor], own
         last_monitor[:] = monitor
 
     # 6-7. mix and leave-one-out influence
-    if k == 0:
+    if len(raw) == 0:
         update = torch.zeros_like(b_global)
         mix = MixResult(w=np.zeros(0), predicted=np.full(n, np.nan), objective=float("nan"),
                         used_rows=np.array([], dtype=int), note="no proposals")
         loo = np.zeros(n)
     else:
         update, mix = aggregate(cfg.arm, raw, list(n_examples), rows, excess, cfg.n_trainers, cfg,
-                                owner=list(owner))
+                                owner=col_owner, scales=scales)
         if cfg.arm in ("referee", "referee_trainers_only"):
             sl = rows_for_arm(cfg.arm, cfg.n_trainers)
             loo = np.zeros(n)
-            loo[sl] = leave_one_out(excess[sl], gains[sl], se[sl], cfg, present[sl], owners=list(owner))
+            loo[sl] = leave_one_out(excess[sl], gains[sl], se[sl], cfg, present[sl], owners=col_owner)
             pred = np.full(n, np.nan)
             pred[:len(mix.predicted)] = mix.predicted
             mix = dataclasses.replace(mix, predicted=pred)
@@ -410,13 +423,22 @@ def server_mix(r: int, rows: list[ScoreRow | None], raw: list[torch.Tensor], own
         mix = dataclasses.replace(mix, note="; ".join(x for x in [mix.note, *notes] if x))
     b_new = b_global + update.detach().float().cpu()
     own_weight = np.zeros(n)
-    for j, i in enumerate(owner):
-        own_weight[i] = float(mix.w[j])
+    extra = {}
+    if len(scales) > 1:
+        # own_weight = the proposer's effective step: sum over its columns of w x scale
+        col_scale = np.tile(np.asarray(scales, dtype=np.float64), len(owner))
+        for j, i in enumerate(col_owner):
+            own_weight[i] += float(mix.w[j]) * col_scale[j]
+        extra = {"scales": list(scales), "col_scale": col_scale}
+    else:
+        for j, i in enumerate(owner):
+            own_weight[i] = float(mix.w[j])
 
     # 8. full N-row audit record
     audit.write(r, mix, excess, gains, se, loo,
                 proposer_norms=[float(x.norm()) for x in raw], present=present.tolist(),
-                owner=[int(i) for i in owner], own_weight=own_weight, monitor_loss=monitor)
+                owner=[int(i) for i in col_owner], own_weight=own_weight, monitor_loss=monitor,
+                **extra)
     return b_new
 
 
@@ -460,8 +482,10 @@ def run_round(r: int, devices: list[Device], b_global: torch.Tensor, excess_stat
 
     # 4. every device scores the median-rescaled proposals on its own validation batch,
     #    plus its monitor loss at b_global
-    scored = rescale_to_median(raw) if raw else []
-    rows = [device_score(d, b_global, scored, val_idx[i], own_index(owner, d.idx), cfg)
+    scales = round_scales(cfg)
+    scored = expand_scales(rescale_to_median(raw), scales) if raw else []
+    col_owner = expand_scales(owner, scales)
+    rows = [device_score(d, b_global, scored, val_idx[i], own_columns(col_owner, d.idx), cfg)
             for i, d in enumerate(devices)]
     if r == 1:
         for i, row in enumerate(rows):

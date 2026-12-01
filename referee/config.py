@@ -34,6 +34,9 @@ class RunConfig:
     tail_frac: float = 0.25
     se_cut: float = 1.0
     infer_quant: str = "4bit"
+    # Step ladder: sizes at which the referee arms score every proposal, comma-separated
+    # ("1,0.5,0.25"). "1" = full size only (the original behaviour).
+    step_scales: str = "1"
     max_train: int = 20000
     max_test: int = 4000
     out_dir: str = "runs"
@@ -43,6 +46,13 @@ class RunConfig:
             raise ValueError(f"unknown arm {self.arm!r}; expected one of {ARMS}")
         if self.infer_quant not in QUANTS:
             raise ValueError(f"unknown infer_quant {self.infer_quant!r}; expected one of {QUANTS}")
+        self.step_scales = str(self.step_scales)
+        try:
+            sc = self.scales
+        except ValueError:
+            raise ValueError(f"step_scales must be comma-separated numbers, got {self.step_scales!r}")
+        if not sc or len(set(sc)) != len(sc) or any(not 0 < s <= 1 for s in sc):
+            raise ValueError(f"step_scales must be distinct values in (0, 1], got {self.step_scales!r}")
         if self.n_trainers < 1:
             raise ValueError(f"n_trainers must be >= 1, got {self.n_trainers}")
         if self.n_infer_only < 0:
@@ -52,6 +62,10 @@ class RunConfig:
             if len(self.local_steps) != self.n_trainers:
                 raise ValueError(f"local_steps has {len(self.local_steps)} entries, expected one "
                                  f"per trainer ({self.n_trainers})")
+
+    @property
+    def scales(self) -> tuple[float, ...]:
+        return tuple(float(x) for x in self.step_scales.split(",") if x.strip())
 
     @property
     def n_devices(self) -> int:

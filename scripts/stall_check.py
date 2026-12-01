@@ -55,9 +55,14 @@ def _csv(s):
     return [x.strip() for x in s.split(",") if x.strip()]
 
 
-def stall_config(arm, seed, score_batch, out_dir) -> RunConfig:
-    return RunConfig(name=f"stall/{arm}_s{seed}_sb{score_batch}", seed=seed, arm=arm, n_trainers=4,
-                     n_infer_only=4, score_batch=score_batch, out_dir=str(out_dir))
+def stall_config(arm, seed, score_batch, out_dir, step_scales="1") -> RunConfig:
+    """The uniform arm never reads scores, so it always runs without the step ladder and
+    keeps its name (an earlier uniform run is reused)."""
+    ladder = arm != "uniform" and step_scales != "1"
+    name = f"stall/{arm}_s{seed}_sb{score_batch}" + ("_ladder" + step_scales.replace(",", "-") if ladder else "")
+    return RunConfig(name=name, seed=seed, arm=arm, n_trainers=4, n_infer_only=4,
+                     score_batch=score_batch, step_scales=step_scales if ladder else "1",
+                     out_dir=str(out_dir))
 
 
 def val_sizes(cfg, base_factory=None) -> list[int]:
@@ -123,6 +128,8 @@ def main(argv=None, base_factory=None):
     p.add_argument("--seeds", type=lambda s: [int(x) for x in _csv(s)], default=[200, 201])
     p.add_argument("--arms", type=_csv, default=list(ARMS))
     p.add_argument("--score-batch", type=int, default=64)
+    p.add_argument("--step-scales", default="1",
+                   help="step ladder for the referee arm, e.g. 1,0.5,0.25 (default: full size only)")
     p.add_argument("--out-dir", default="runs")
     a = p.parse_args(argv)
     bad = [s for s in a.seeds if s not in DEV_SEEDS]
@@ -141,11 +148,12 @@ def main(argv=None, base_factory=None):
     for s in a.seeds:
         sizes = None
         for arm in a.arms:
-            cfg = stall_config(arm, s, a.score_batch, out_dir)
+            cfg = stall_config(arm, s, a.score_batch, out_dir, a.step_scales)
             d = Path(cfg.out_dir) / cfg.name
             cp = d / "config.json"
             if cp.exists():
                 old = {k: v for k, v in json.loads(cp.read_text()).items() if k != "out_dir"}
+                old.setdefault("step_scales", "1")   # runs made before the step ladder existed
                 keys = pilot.diff_keys(old, pilot.cfg_dict(cfg))
                 if keys:
                     raise SystemExit(f"refusing: {cp} differs from the config to run in {keys}")

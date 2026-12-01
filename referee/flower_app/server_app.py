@@ -66,6 +66,9 @@ def config_from_run_config(run_config: dict) -> RunConfig:
             v = str(v)
         values[f.name] = v
     cfg = RunConfig.from_dict(values)
+    if cfg.scales != (1.0,):
+        raise ValueError("step-scales other than '1' is not supported by the Flower app yet; "
+                         "use scripts/run.py, scripts/stall_check.py or scripts/pilot.py")
     allow = parse_bool(run_config.get("allow-reserved-seed", False), "allow-reserved-seed")
     if seeds.is_reserved(cfg.seed) and not allow:
         raise ValueError(f"seed {cfg.seed} {seeds.RESERVED_MSG}")

@@ -50,3 +50,11 @@ def rescale_to_median(deltas: list[torch.Tensor]) -> list[torch.Tensor]:
         else:
             out.append(d.clone())
     return out
+
+
+def expand_scales(items: list, scales=(1.0,)) -> list:
+    """Step ladder columns: every tensor once per scale, proposal by proposal
+    (``[s * d for d in items for s in scales]``). Non-tensors (owner ids) are repeated."""
+    if tuple(scales) == (1.0,):
+        return list(items)
+    return [d * float(s) if isinstance(d, torch.Tensor) else d for d in items for s in scales]
