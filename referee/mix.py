@@ -26,6 +26,14 @@ def _result(w, n_rows, note, objective=np.nan, used_rows=None, predicted=None) -
     )
 
 
+def _fallback(k, n_rows, notes, full_step, used_rows=None) -> MixResult:
+    """Early exit of ``solve_mix``: ``w = 0`` (no update), or even weights under ``full_step``."""
+    if full_step:
+        notes = [*notes, "even weights"]
+        return _result(np.full(k, 1.0 / k), n_rows, "; ".join(notes), used_rows=used_rows)
+    return _result(np.zeros(k), n_rows, "; ".join(notes), used_rows=used_rows)
+
+
 def objective_at(w: np.ndarray, c: np.ndarray, excess: np.ndarray, lam: float,
                  tail_frac: float) -> float:
     """``min_t [t + (1/(tail_frac n)) sum_i max(p_i - t, 0)] + lam mean(p)`` with
@@ -59,7 +67,8 @@ def _fill_scores(c: np.ndarray, kept: np.ndarray, owners) -> np.ndarray:
 
 def solve_mix(excess: np.ndarray, gains: np.ndarray, se: np.ndarray, lam: float = 1.0,
               tail_frac: float = 0.25, se_cut: float = 1.0,
-              present: np.ndarray | None = None, owners=None) -> MixResult:
+              present: np.ndarray | None = None, owners=None,
+              full_step: bool = False) -> MixResult:
     """Solve for mixing weights ``w`` over K proposals scored by N devices.
 
     With ``c = gains - se_cut * se`` and ``p_i = excess_i - sum_k w_k c_ik`` over the n rows
@@ -73,6 +82,10 @@ def solve_mix(excess: np.ndarray, gains: np.ndarray, se: np.ndarray, lam: float 
     one row index per proposal, or -1 for none) keeps each proposal's owner row out of that
     proposal's fill minimum (see ``_fill_scores``); ``None`` keeps the plain column minimum.
     ``objective`` is evaluated at the returned (clipped) ``w``.
+
+    With ``full_step`` the program has ``sum(w) = 1`` instead of ``<= 1``, and the two
+    early exits (no present row, solver failure) return even weights ``1/K`` instead of
+    ``w = 0``, with a note ending in "even weights".
     """
     gains = np.asarray(gains, dtype=np.float64)
     se = np.asarray(se, dtype=np.float64)
@@ -99,7 +112,7 @@ def solve_mix(excess: np.ndarray, gains: np.ndarray, se: np.ndarray, lam: float 
         notes.append(f"dropped non-finite rows: {dropped.tolist()}")
     if not kept.any():
         notes.append("no referees present")
-        return _result(np.zeros(k), n_rows, "; ".join(notes))
+        return _fallback(k, n_rows, notes, full_step)
 
     with np.errstate(invalid="ignore"):
         c_all = np.where(kept[:, None], gains - se_cut * se, np.nan)
@@ -126,14 +139,22 @@ def solve_mix(excess: np.ndarray, gains: np.ndarray, se: np.ndarray, lam: float 
     a_ub[n, :k] = 1.0
     b_ub = np.concatenate([-e, [1.0]])
     bounds = [(0, None)] * k + [(None, None)] + [(0, None)] * n
-    res = linprog(cost, A_ub=a_ub, b_ub=b_ub, bounds=bounds, method="highs")
+    eq = {}
+    if full_step:
+        a_eq = np.zeros((1, k + 1 + n))
+        a_eq[0, :k] = 1.0
+        eq = dict(A_eq=a_eq, b_eq=[1.0])
+    res = linprog(cost, A_ub=a_ub, b_ub=b_ub, bounds=bounds, method="highs", **eq)
     if not res.success:
         notes.append(f"solver failed: {res.message}")
-        return _result(np.zeros(k), n_rows, "; ".join(notes), used_rows=used)
+        return _fallback(k, n_rows, notes, full_step, used_rows=used)
 
     w = np.clip(res.x[:k], 0.0, None)
-    if w.sum() > 1:
+    if w.sum() > 1 or (full_step and w.sum() > 0):
         w = w / w.sum()
+    elif full_step:
+        notes.append("solver returned w = 0; even weights")
+        w = np.full(k, 1.0 / k)
     predicted = np.full(n_rows, np.nan)
     predicted[kept] = gains[kept] @ w
     objective = objective_at(w, c, e, lam, tail_frac)

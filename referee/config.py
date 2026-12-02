@@ -5,7 +5,10 @@ import json
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-ARMS = ("fedavg", "uniform", "referee", "referee_trainers_only", "superquantile")
+ARMS = ("fedavg", "uniform", "referee", "referee_trainers_only", "superquantile",
+        "superquantile_referee")
+# arms whose weights come from the referee linear program (``mix.solve_mix``)
+LP_ARMS = ("referee", "referee_trainers_only", "superquantile_referee")
 QUANTS = ("fp32", "8bit", "4bit")
 
 
@@ -13,6 +16,11 @@ def rows_for_arm(arm: str, n_trainers: int) -> slice:
     """Rows of the N-device score table that an arm's mix reads: the trainers only for
     ``referee_trainers_only``, every device otherwise."""
     return slice(0, n_trainers) if arm == "referee_trainers_only" else slice(None)
+
+
+def full_step(arm: str) -> bool:
+    """True for arms whose linear program forces ``sum(w) = 1`` (never a zero update)."""
+    return arm == "superquantile_referee"
 
 
 @dataclass

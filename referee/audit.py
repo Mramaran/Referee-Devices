@@ -6,7 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
-from referee.config import rows_for_arm
+from referee.config import full_step, rows_for_arm
 from referee.mix import MixResult, solve_mix
 
 
@@ -15,7 +15,8 @@ def leave_one_out(excess, gains, se, cfg, present=None, owners=None) -> np.ndarr
     excess = np.asarray(excess, dtype=float)
     n = np.asarray(gains).shape[0]
     pres = np.ones(n, dtype=bool) if present is None else np.asarray(present, dtype=bool).copy()
-    kw = dict(lam=cfg.lam, tail_frac=cfg.tail_frac, se_cut=cfg.se_cut, owners=owners)
+    kw = dict(lam=cfg.lam, tail_frac=cfg.tail_frac, se_cut=cfg.se_cut, owners=owners,
+              full_step=full_step(cfg.arm))
     w_full = solve_mix(excess, gains, se, present=pres, **kw).w
     out = np.zeros(n)
     for i in range(n):

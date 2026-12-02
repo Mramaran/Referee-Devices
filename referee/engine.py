@@ -16,7 +16,7 @@ import torch.nn.functional as F
 
 from referee.arms import aggregate
 from referee.audit import AuditLog, leave_one_out
-from referee.config import RunConfig, rows_for_arm
+from referee.config import LP_ARMS, RunConfig, rows_for_arm
 from referee.data import (_hf_agnews, dataset_source, load_agnews, node_datasets, partition,
                           split_device, split_hash, token_fingerprint)
 from referee.mix import MixResult
@@ -397,7 +397,7 @@ def server_mix(r: int, rows: list[ScoreRow | None], raw: list[torch.Tensor], own
     else:
         update, mix = aggregate(cfg.arm, raw, list(n_examples), rows, excess, cfg.n_trainers, cfg,
                                 owner=list(owner))
-        if cfg.arm in ("referee", "referee_trainers_only"):
+        if cfg.arm in LP_ARMS:
             sl = rows_for_arm(cfg.arm, cfg.n_trainers)
             loo = np.zeros(n)
             loo[sl] = leave_one_out(excess[sl], gains[sl], se[sl], cfg, present[sl], owners=list(owner))

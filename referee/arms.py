@@ -4,7 +4,7 @@ from __future__ import annotations
 import numpy as np
 import torch
 
-from referee.config import ARMS, RunConfig, rows_for_arm
+from referee.config import ARMS, RunConfig, full_step, rows_for_arm
 from referee.mix import MixResult, solve_mix, superquantile_weights
 from referee.propose import rescale_to_median
 from referee.score import ScoreRow
@@ -18,7 +18,7 @@ def _placeholder(w: np.ndarray, n_rows: int, note: str) -> MixResult:
 
 
 def _referee_mix(rows: list[ScoreRow | None], excess: np.ndarray, k: int,
-                 cfg: RunConfig, owner=None) -> MixResult:
+                 cfg: RunConfig, owner=None, full: bool = False) -> MixResult:
     n = len(rows)
     excess = np.asarray(excess, dtype=np.float64).reshape(-1)
     if excess.shape[0] != n:
@@ -31,7 +31,8 @@ def _referee_mix(rows: list[ScoreRow | None], excess: np.ndarray, k: int,
             gains[i] = np.asarray(row.gains, dtype=np.float64)
             se[i] = np.asarray(row.se, dtype=np.float64)
             present[i] = True
-    return solve_mix(excess, gains, se, cfg.lam, cfg.tail_frac, cfg.se_cut, present, owners=owner)
+    return solve_mix(excess, gains, se, cfg.lam, cfg.tail_frac, cfg.se_cut, present, owners=owner,
+                     full_step=full)
 
 
 def aggregate(arm: str, deltas: list[torch.Tensor], n_examples: list[int],
@@ -71,10 +72,11 @@ def aggregate(arm: str, deltas: list[torch.Tensor], n_examples: list[int],
             losses.append(np.nan if row is None else row.monitor_loss)
         w, note = superquantile_weights(losses, cfg.tail_frac, cfg.lam)
         result = _placeholder(w, len(rows), "superquantile" + ("; " + note if note else ""))
-    else:  # referee, referee_trainers_only
+    else:  # LP_ARMS: referee, referee_trainers_only, superquantile_referee
         mixed = rescale_to_median(deltas)
         sl = rows_for_arm(arm, n_trainers)
-        result = _referee_mix(rows[sl], np.asarray(excess)[sl], k, cfg, owner)
+        result = _referee_mix(rows[sl], np.asarray(excess)[sl], k, cfg, owner,
+                              full=full_step(arm))
 
     update = torch.zeros(shape, dtype=torch.float32, device=deltas[0].device)
     for w_k, d in zip(result.w, mixed):
