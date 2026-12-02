@@ -1,0 +1,16 @@
+{
+  "head": "620cac554681f2dad19c189cc2c0c558f4a3186f",
+  "freeze_sha": "620cac554681f2dad19c189cc2c0c558f4a3186f",
+  "dirty": "",
+  "hostname": "NIRMAL",
+  "python": "3.11.18",
+  "torch": "2.15.0",
+  "transformers": "5.24.0",
+  "peft": "0.22.0",
+  "bitsandbytes": "0.50.2",
+  "scipy": "1.17.1",
+  "numpy": "2.4.6",
+  "datasets": "5.2.0",
+  "flwr": "1.44.0",
+  "gpu": "NVIDIA GeForce RTX 4060 Laptop GPU"
+}

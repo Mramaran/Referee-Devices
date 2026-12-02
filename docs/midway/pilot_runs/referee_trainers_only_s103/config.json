@@ -1,0 +1,22 @@
+{
+  "name": "pilot/referee_trainers_only_s103",
+  "seed": 103,
+  "arm": "referee_trainers_only",
+  "n_trainers": 4,
+  "n_infer_only": 4,
+  "rounds": 30,
+  "local_steps": null,
+  "lr": 0.0001,
+  "train_batch": 16,
+  "score_batch": 256,
+  "max_len": 128,
+  "dirichlet_alpha": 0.5,
+  "big_share": 0.6,
+  "lam": 1.0,
+  "tail_frac": 0.25,
+  "se_cut": 1.0,
+  "infer_quant": "4bit",
+  "max_train": 20000,
+  "max_test": 4000,
+  "out_dir": "/mnt/e/a/perceptron-fl/runs"
+}

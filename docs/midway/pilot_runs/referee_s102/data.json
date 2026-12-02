@@ -1,0 +1,31 @@
+{
+  "split_hashes": [
+    "8f18214ac6664cd0",
+    "68457c03e49b9b0a",
+    "fe417965fa31cec9",
+    "9a55f31b5ca3f8c7",
+    "674ae3903ca61149",
+    "c8ef43912614e107",
+    "704ee3c56bc30fdd",
+    "3adbee2465402cee"
+  ],
+  "token_fingerprints": [
+    "069fe8143a66018c",
+    "75137b995d643651",
+    "eb66e7be6c6a33fb",
+    "37ba185e9e5aced3",
+    "236e422198348c28",
+    "4376764b6c19af79",
+    "62527186f75d3d62",
+    "22e4675bbc254ff8"
+  ],
+  "dataset": {
+    "source": "fancyzhx/ag_news",
+    "revision": "eb185aade064a813bc0b7f42de02595523103ca4",
+    "num_rows": {
+      "train": 120000,
+      "test": 7600
+    },
+    "version": "0.0.0"
+  }
+}

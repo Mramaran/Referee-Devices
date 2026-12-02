@@ -51,9 +51,14 @@
   the team leader directly.
 - Frozen config: 4 trainers + 4 inference-only, 30 rounds, lr 1e-4, score_batch 256, 4-bit
   referees. Freeze commit `620cac5`; working tree clean for all 15 runs.
-- **Not in this repository:** the freeze commit `620cac5`, the agreement-check record
-  (`agreement_sb*.json`) and the 15 run folders exist only on that machine. The summary file is
-  the only record here, so the pilot cannot be re-checked from GitHub.
+- The 15 run folders (config, data fingerprints, per-round metrics, full audit log, provenance)
+  are in `docs/midway/pilot_runs/`, copied from the teammate's `runs/pilot/`. Recomputing the
+  worst-device loss from each `metrics.jsonl` reproduces every number in the summary.
+- **Still not in this repository:** the freeze commit `620cac5` and the agreement-check record
+  (`agreement_sb*.json`) exist only on that machine.
+- Rounds with no update, of 30: referee 28, 23, 25, 22, 26 (seeds 100-104); trainers-only 24,
+  20, 24, 27, 25; uniform 0 on every seed.
+- Wall time per 8-node run: 20.9 to 27.9 min, mean 23.7; 5.9 h for the 15 runs.
 - Worst-device test loss, mean of the last 3 rounds (lower is better):
 
 | Seed | Referee | Uniform | Trainers-only |
