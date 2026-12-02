@@ -60,3 +60,15 @@ def test_main_refuses_other_seeds_and_changed_settings(tmp_path):
     _fake_run(tmp_path, 200, "superquantile", 0.5, lr=5e-4)
     with pytest.raises(SystemExit, match="differs"):
         bakeoff.main(["--out-dir", str(tmp_path)])
+
+def test_main_never_chooses_from_duplicate_or_missing_seeds(tmp_path, monkeypatch):
+    import referee.engine as engine
+    monkeypatch.setattr(engine, "run", lambda *a, **k: pytest.fail("must not run"))
+    for s in (200, 201):
+        for arm, loss in (("superquantile", 0.5), ("superquantile_referee", 0.4), ("uniform", 0.6)):
+            _fake_run(tmp_path, s, arm, loss)
+    with pytest.raises(SystemExit, match="twice"):
+        bakeoff.main(["--seeds", "200,200", "--out-dir", str(tmp_path)])
+    out = bakeoff.main(["--seeds", "201", "--out-dir", str(tmp_path)])
+    assert out["choice"] is None
+    assert not (tmp_path / "bakeoff" / "summary.json").exists()

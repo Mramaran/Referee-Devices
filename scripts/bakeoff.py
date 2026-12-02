@@ -97,6 +97,8 @@ def main(argv=None, base_factory=None) -> dict:
     if bad or not a.seeds:
         raise SystemExit(f"refusing seeds {bad or a.seeds}: the bake-off uses dev seeds "
                          f"{', '.join(map(str, DEV_SEEDS))} only")
+    if len(set(a.seeds)) != len(a.seeds):
+        raise SystemExit(f"refusing seeds {a.seeds}: a seed is listed twice")
     out_dir = pilot.resolve_out_dir(a.out_dir)
     print(f"out dir: {out_dir}")
 
@@ -122,7 +124,6 @@ def main(argv=None, base_factory=None) -> dict:
             worst[arm].append(_worst(d, cfg))
             wall[cfg.name] = _wall(d)
 
-    choice = choose(worst)
     print(f"{'arm':>22} {'seed':>5} {'worst-device loss':>18}")
     for arm in ARMS:
         for s, v in zip(a.seeds, worst[arm]):
@@ -130,6 +131,11 @@ def main(argv=None, base_factory=None) -> dict:
     for name, w in wall.items():
         if w is not None:
             print(f"wall time {name}: {w:.0f} s")
+    if sorted(a.seeds) != sorted(DEV_SEEDS):
+        print(f"no choice: the selection rule needs both dev seeds {list(DEV_SEEDS)}; "
+              "summary.json not written")
+        return {"seeds": list(a.seeds), "worst": worst, "choice": None, "wall_seconds": wall}
+    choice = choose(worst)
     print(f"B lower than A on {choice['b_lower_on']} of {len(a.seeds)} seeds")
     print(f"chosen: {choice['chosen']}")
     if choice["worse_than_uniform_on_both"]:
