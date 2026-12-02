@@ -1,0 +1,53 @@
+{
+  "seeds": [
+    200,
+    201
+  ],
+  "worst": {
+    "superquantile": [
+      0.7586236932681967,
+      0.46356514998487147
+    ],
+    "superquantile_referee": [
+      0.443656528438154,
+      0.3537454484476483
+    ],
+    "uniform": [
+      0.5054053745510285,
+      0.6350367360992174
+    ]
+  },
+  "choice": {
+    "chosen": "superquantile_referee",
+    "b_lower_on": 2,
+    "worse_than_uniform_on_both": false
+  },
+  "settings": {
+    "n_trainers": 4,
+    "n_infer_only": 4,
+    "rounds": 30,
+    "local_steps": null,
+    "lr": 0.0001,
+    "train_batch": 16,
+    "score_batch": 256,
+    "max_len": 128,
+    "dirichlet_alpha": 0.5,
+    "big_share": 0.6,
+    "lam": 1.0,
+    "tail_frac": 0.25,
+    "se_cut": 1.0,
+    "infer_quant": "4bit",
+    "max_train": 20000,
+    "max_test": 4000
+  },
+  "measure": "worst-device test loss over all devices, mean of the last 3 rounds",
+  "rule": "B (superquantile_referee) only if strictly lower than A (superquantile) on every seed; otherwise A",
+  "wall_seconds": {
+    "bakeoff/superquantile_s200": 1170.4110287080002,
+    "bakeoff/superquantile_referee_s200": 1145.336235291,
+    "bakeoff/uniform_s200": 1151.9222280040003,
+    "bakeoff/superquantile_s201": 1184.3188752339997,
+    "bakeoff/superquantile_referee_s201": 1196.7682275109996,
+    "bakeoff/uniform_s201": 1220.5842785999994
+  }
+}

@@ -73,3 +73,29 @@
   against both, so the gate fails and the pre-declared switch to superquantile aggregation
   applies. See `docs/superpowers/specs/2026-12-02-superquantile-fallback-design.md`.
 - Pilot seeds 100-104 are used up; they are not rerun with other settings.
+
+## Bake-off: superquantile fallback (dev seeds 200-201, run 2 Dec)
+
+- Command (branch `superquantile-fallback`, code at `c5477e2`):
+  `HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1 .venv/bin/python scripts/bakeoff.py 2>&1 | tee -a runs/bakeoff.log`
+- Settings, as in the pilot: 4 trainers + 4 inference-only, 30 rounds, lr 1e-4,
+  score_batch 256, 4-bit referees, lam 1, tail_frac 0.25, se_cut 1.
+- Machine: RTX 4060 laptop GPU (8 GB). The run was stopped once during
+  `superquantile_referee_s200` (round 4) and restarted with the same command; that run was
+  redone from round 0 and the finished `superquantile_s200` was skipped.
+- Worst-device test loss over all 8 devices, mean of the last 3 rounds (lower is better):
+
+| Seed | A: superquantile | B: superquantile_referee | Uniform |
+|---|---|---|---|
+| 200 | 0.759 | 0.444 | 0.505 |
+| 201 | 0.464 | 0.354 | 0.635 |
+
+- `B lower than A on 2 of 2 seeds` -> **chosen: `superquantile_referee`** (rule fixed in the
+  design before any run). A is reported as a comparison row.
+- The warning "the chosen arm is worse than uniform on both seeds" was **not** printed: B is
+  lower than uniform on both dev seeds.
+- Soundness: in all four superquantile runs every round has `no_update` false and weights
+  summing to 1 (30 of 30 rounds each). The stall is gone.
+- Wall time per run: 1145 to 1221 s (19.1 to 20.4 min); `superquantile_s200` took 1170 s.
+- Summary: `docs/midway/bakeoff_summary.json` (copy of `runs/bakeoff/summary.json`).
+- Dev-seed results only; nothing here was run on pilot seeds 100-104 or main seeds 0-9.

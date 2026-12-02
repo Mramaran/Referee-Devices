@@ -127,3 +127,19 @@ Run every command below from the repository root with the environment activated
 8. **Copy the run directories** (`runs/pilot/<arm>_s<seed>/`) onto one machine.
 9. **Verdict:** `python scripts/pilot.py --summarize-only` prints the table and
    `GATE: PASS` or `GATE: FAIL` and writes `runs/pilot/summary.json`.
+
+## Bake-off: superquantile fallback (after the failed pilot gate)
+
+The pilot gate failed, so the pre-declared fallback is superquantile aggregation, built as two
+arms: `superquantile` (A, weights from the trainers' own loss) and `superquantile_referee`
+(B, the referee program forced to apply a full step). `scripts/bakeoff.py` runs A, B and
+`uniform` on dev seeds 200-201 with the pilot's settings (8 nodes, 30 rounds, lr 1e-4,
+score_batch 256, 4-bit referees) and picks B only if its worst-device loss is strictly lower
+than A's on both seeds, otherwise A. It refuses any other seed, skips finished runs on a
+restart and writes `runs/bakeoff/summary.json`:
+
+```bash
+HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1 .venv/bin/python scripts/bakeoff.py 2>&1 | tee -a runs/bakeoff.log
+```
+
+Six runs of about 20 minutes each on an RTX 4060 laptop GPU. Result: `docs/midway/notes.md`.
