@@ -5,7 +5,7 @@ import json
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-ARMS = ("fedavg", "uniform", "referee", "referee_trainers_only")
+ARMS = ("fedavg", "uniform", "referee", "referee_trainers_only", "superquantile")
 QUANTS = ("fp32", "8bit", "4bit")
 
 

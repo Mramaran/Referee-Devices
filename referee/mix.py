@@ -139,3 +139,37 @@ def solve_mix(excess: np.ndarray, gains: np.ndarray, se: np.ndarray, lam: float 
     objective = objective_at(w, c, e, lam, tail_frac)
     return _result(w, n_rows, "; ".join(notes), objective=objective, used_rows=used,
                    predicted=predicted)
+
+
+def superquantile_weights(losses, tail_frac: float = 0.25,
+                          lam: float = 1.0) -> tuple[np.ndarray, str]:
+    """Superquantile weights over K proposals from each proposer's own loss.
+
+    The worst ``tail_frac`` of the proposers with a finite loss, by equal mass (the boundary
+    proposer taken fractionally), get tail weight; ties rank by lower index first. The
+    result is ``(tail + lam * even) / (1 + lam)``, summing to 1. A proposer with unknown
+    loss (NaN or None) gets only its even share; with no finite loss at all the weights are
+    even and the note says so.
+    """
+    if not 0 < tail_frac <= 1:
+        raise ValueError(f"tail_frac must be in (0, 1], got {tail_frac}")
+    vals = np.array([np.nan if x is None else float(x) for x in losses], dtype=np.float64)
+    k = vals.size
+    if k == 0:
+        return np.zeros(0), "no proposals"
+    even = np.full(k, 1.0 / k)
+    known = [i for i in np.flatnonzero(np.isfinite(vals))]
+    if not known:
+        return even, "no finite trainer loss; even weights"
+    known.sort(key=lambda i: (-vals[i], i))
+    m = len(known)
+    tail = np.zeros(k)
+    left = tail_frac
+    for i in known:
+        if left <= 1e-12:
+            break
+        take = min(1.0 / m, left)
+        tail[i] = take / tail_frac
+        left -= take
+    w = (tail + lam * even) / (1 + lam)
+    return w / w.sum(), ""

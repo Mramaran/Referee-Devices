@@ -5,7 +5,7 @@ import numpy as np
 import torch
 
 from referee.config import ARMS, RunConfig, rows_for_arm
-from referee.mix import MixResult, solve_mix
+from referee.mix import MixResult, solve_mix, superquantile_weights
 from referee.propose import rescale_to_median
 from referee.score import ScoreRow
 
@@ -62,6 +62,15 @@ def aggregate(arm: str, deltas: list[torch.Tensor], n_examples: list[int],
     elif arm == "uniform":
         mixed = rescale_to_median(deltas)
         result = _placeholder(np.full(k, 1.0 / k), len(rows), "uniform")
+    elif arm == "superquantile":
+        mixed = rescale_to_median(deltas)
+        owners = range(k) if owner is None else owner
+        losses = []
+        for o in owners:
+            row = rows[o] if 0 <= o < len(rows) else None
+            losses.append(np.nan if row is None else row.monitor_loss)
+        w, note = superquantile_weights(losses, cfg.tail_frac, cfg.lam)
+        result = _placeholder(w, len(rows), "superquantile" + ("; " + note if note else ""))
     else:  # referee, referee_trainers_only
         mixed = rescale_to_median(deltas)
         sl = rows_for_arm(arm, n_trainers)
