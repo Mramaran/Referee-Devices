@@ -43,3 +43,28 @@
 - `RunConfig.lr` and `[tool.flwr.app.config] lr` set to 1e-4 (was 5e-4). Full test suite passes.
 - score_batch stays 64 in the code until the agreement check and stall check settle it
   (see `docs/midway/PILOT_RUNBOOK.md`).
+
+## Pilot result: GATE FAIL (run by the teammate, recorded 2 Dec)
+
+- Source: `docs/midway/pilot_summary.json`, the `runs/pilot/summary.json` written by
+  `scripts/pilot.py` on the teammate's machine (host NIRMAL, RTX 4060 Laptop GPU) and sent to
+  the team leader directly.
+- Frozen config: 4 trainers + 4 inference-only, 30 rounds, lr 1e-4, score_batch 256, 4-bit
+  referees. Freeze commit `620cac5`; working tree clean for all 15 runs.
+- **Not in this repository:** the freeze commit `620cac5`, the agreement-check record
+  (`agreement_sb*.json`) and the 15 run folders exist only on that machine. The summary file is
+  the only record here, so the pilot cannot be re-checked from GitHub.
+- Worst-device test loss, mean of the last 3 rounds (lower is better):
+
+| Seed | Referee | Uniform | Trainers-only |
+|---|---|---|---|
+| 100 | 0.790 | 0.510 | 0.490 |
+| 101 | 0.585 | 0.526 | 0.526 |
+| 102 | 0.472 | 0.437 | 0.476 |
+| 103 | 0.479 | 0.400 | 0.797 |
+| 104 | 1.117 | 0.501 | 0.551 |
+
+- Wins against uniform: 0 of 5. Wins against trainers-only: 2 of 5. The rule needed 4 of 5
+  against both, so the gate fails and the pre-declared switch to superquantile aggregation
+  applies. See `docs/superpowers/specs/2026-12-02-superquantile-fallback-design.md`.
+- Pilot seeds 100-104 are used up; they are not rerun with other settings.
