@@ -6,8 +6,8 @@ from pathlib import Path
 
 import numpy as np
 
-from referee.config import full_step, rows_for_arm
-from referee.mix import MixResult, solve_mix
+from referee.config import LP_ARMS, full_step, rows_for_arm
+from referee.mix import MixResult, solve_mix, superquantile_weights
 
 
 def leave_one_out(excess, gains, se, cfg, present=None, owners=None) -> np.ndarray:
@@ -101,7 +101,15 @@ def read_audit(path) -> list[dict]:
 
 
 def recompute_w(record: dict, cfg) -> np.ndarray:
-    if cfg.arm not in ("referee", "referee_trainers_only"):
+    """Recompute ``w`` from an audit record: the linear program for ``LP_ARMS``, the
+    superquantile weights from each proposer's ``monitor_loss`` for ``superquantile``."""
+    if cfg.arm == "superquantile":
+        monitor = [np.nan if x is None else float(x) for x in record["monitor_loss"]]
+        owner = record.get("owner")
+        owners = range(len(record["w"])) if owner is None else owner
+        losses = [monitor[o] if 0 <= o < len(monitor) else np.nan for o in owners]
+        return superquantile_weights(losses, cfg.tail_frac, cfg.lam)[0]
+    if cfg.arm not in LP_ARMS:
         raise ValueError(f"cannot replay arm {cfg.arm!r}")
     excess = np.asarray(record["excess"], dtype=float)
     gains = np.asarray(record["gains"], dtype=float)
@@ -111,4 +119,5 @@ def recompute_w(record: dict, cfg) -> np.ndarray:
     sl = rows_for_arm(cfg.arm, cfg.n_trainers)
     excess, gains, se, present = excess[sl], gains[sl], se[sl], present[sl]
     return solve_mix(excess, gains, se, lam=cfg.lam, tail_frac=cfg.tail_frac,
-                     se_cut=cfg.se_cut, present=present, owners=owner).w
+                     se_cut=cfg.se_cut, present=present, owners=owner,
+                     full_step=full_step(cfg.arm)).w

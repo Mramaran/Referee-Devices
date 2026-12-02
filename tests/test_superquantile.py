@@ -109,3 +109,25 @@ def test_leave_one_out_uses_the_full_step_for_this_arm():
     gains = np.array([[0.2, 0.1], [0.2, 0.1], [0.2, 0.1], [-0.5, -0.1]])
     loo = leave_one_out(np.array([0, 0, 0, 1.0]), gains, np.zeros((4, 2)), cfg)
     assert loo[3] > 0.5          # without device 3 the mix moves to P0
+
+
+from referee.audit import read_audit, recompute_w
+from referee.engine import run
+
+
+@pytest.mark.parametrize("arm", ["superquantile", "superquantile_referee"])
+def test_run_applies_an_update_every_round_and_replays(tmp_path, tiny_factory, arm):
+    cfg = RunConfig(name=arm, seed=200, rounds=4, arm=arm, lr=1e-2, infer_quant="fp32",
+                    out_dir=str(tmp_path))
+    recs = read_audit(run(cfg, base_factory=tiny_factory) / "audit.jsonl")
+    assert len(recs) == 4
+    for rec in recs:
+        assert rec["no_update"] is False
+        assert abs(sum(rec["w"]) - 1) < 1e-6
+        np.testing.assert_allclose(recompute_w(rec, cfg), rec["w"], atol=1e-6)
+        assert np.asarray(rec["gains"]).shape == (cfg.n_devices, cfg.n_trainers)
+
+def test_replay_still_refuses_arms_without_a_rule():
+    with pytest.raises(ValueError):
+        recompute_w({"excess": [0.0], "gains": [[0.0]], "se": [[0.0]]},
+                    RunConfig(name="t", seed=200, arm="uniform"))
