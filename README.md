@@ -143,3 +143,18 @@ HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1 .venv/bin/python scripts/bakeoff.py 2>&1 
 ```
 
 Six runs of about 20 minutes each on an RTX 4060 laptop GPU. Result: `docs/midway/notes.md`.
+
+## Main experiment (seeds 0-9)
+
+`scripts/main_experiment.py` runs the five declared arms (`superquantile_referee`,
+`uniform`, `fedavg`, `referee_trainers_only`, `superquantile`) with the pilot's settings on
+main seeds 0-9. Split by seed across machines (all arms of a seed on one machine), every
+machine on the same commit:
+
+```bash
+HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1 .venv/bin/python scripts/main_experiment.py --seeds 0,1,2,3,4 2>&1 | tee -a runs/main_s0-4.log
+```
+
+Rerun the same command after an interruption; finished runs are skipped. When all 50 run
+folders (`runs/main/<arm>_s<seed>/`) are on one machine:
+`python scripts/main_experiment.py --summarize-only`. The rule is in `docs/midway/notes.md`.

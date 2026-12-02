@@ -99,3 +99,28 @@
 - Wall time per run: 1145 to 1221 s (19.1 to 20.4 min); `superquantile_s200` took 1170 s.
 - Summary: `docs/midway/bakeoff_summary.json` (copy of `runs/bakeoff/summary.json`).
 - Dev-seed results only; nothing here was run on pilot seeds 100-104 or main seeds 0-9.
+
+## Main experiment: declared before any run (2 Dec)
+
+Written and committed before any main seed (0-9) is run. Nothing here changes after a result
+is seen.
+
+- Script: `scripts/main_experiment.py`. Seeds 0-9, all five arms of a seed on one machine.
+- Arms: `superquantile_referee` (B, the fallback chosen by the bake-off), `uniform`,
+  `fedavg`, `referee_trainers_only`, `superquantile` (A, comparison row).
+- Settings, as in the pilot and the bake-off: 4 trainers + 4 inference-only, 30 rounds,
+  lr 1e-4, score_batch 256, 4-bit referees, lam 1, tail_frac 0.25, se_cut 1. They are set
+  explicitly in the script (the repository's `RunConfig` default `score_batch` is 64).
+- Measure: worst-device test loss over all 8 devices, mean of the last 3 rounds. Paired by
+  seed; B wins a seed against an arm when its value is strictly lower.
+- Reported for B against each other arm: wins out of 10, mean reduction with a 95% bootstrap
+  interval. Accuracy: mean over devices of test accuracy, mean of the last 3 rounds; B's gap
+  to `fedavg` in percentage points.
+- Claim: the Round 1 claim (lower worst-device loss in at least 9 of 10 paired seeds) is
+  reported as not met, as declared when the pilot gate failed. No new pass/fail claim is
+  made for the fallback; the numbers above are reported as they come out.
+- Soundness: every run records its git commit, GPU and library versions. The summary refuses
+  runs from different commits, from a dirty tree, or with the arms of one seed on different
+  data or hardware.
+- Not in this experiment: the zeroth-order baseline, FedProx-LoRA, FedMGDA+, the dropout sweep
+  and the ablations (not built yet).
