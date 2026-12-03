@@ -24,10 +24,14 @@ import sys
 import time
 from pathlib import Path
 
+import numpy as np
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from referee import engine  # noqa: E402
+from referee.audit import read_audit  # noqa: E402
 from referee.config import RunConfig  # noqa: E402
+from referee.metrics import bootstrap_ci, paired_wins  # noqa: E402
 
 
 def _load(module_name: str, file_name: str):
@@ -333,6 +337,255 @@ def redo(label: str, seeds, out_dir, base_factory=None, git_checks=True, mu_file
     return moved
 
 
+# --- summary (spec 6.7 "Refusals at summary", "Summary", "Canary result"; spec 7) ------------
+
+NOTES = (
+    "Nothing here is a claim. The Round 1 claim stays \"not met\".",
+    "The five intervals are descriptive and not corrected for multiple comparisons.",
+    "fedmgda is the simple version on trainer updates, not the oracle-gradient version.",
+    "fedprox's mu was picked on dev seeds only (200 and 201).",
+    "HO-FL and the server-held validation set remain not built.",
+    "sb64: the monitor batch is also 64, and training batches differ from B's run of the same seed. "
+    "Pairing by seed is kept because the data split, the model initialisation and the test sets are "
+    "identical per seed.",
+    "sb64: the agreement check between 4-bit and full-precision scores was run at score_batch 128 "
+    "(runs/agreement_sb128.log); there is no agreement record at 64 and sb64 is not gated on one, so "
+    "its result includes any extra disagreement of 4-bit scores at the smaller batch.",
+)
+PUBLISHED_USED = (mx.B, "fedavg")
+
+
+def _loss_table(run_dir) -> np.ndarray:
+    return np.array([r["test_loss"] for r in pilot._read_metrics(run_dir)], dtype=float)
+
+
+def canary_result(new_dir, old_dir) -> dict:
+    """A canary run against the published run of the same arm and seed."""
+    new, old = _loss_table(new_dir), _loss_table(old_dir)
+    if new.shape != old.shape:
+        raise SystemExit(f"refusing: canary {new_dir} has test losses of shape {new.shape}, "
+                         f"the published run {old_dir} {old.shape}")
+    return {"identical": bool(np.array_equal(new, old)),
+            "max_abs_diff": float(np.max(np.abs(new - old))),
+            "worst_measure_diff": float(pilot.worst_loss_of(new_dir) - pilot.worst_loss_of(old_dir))}
+
+
+def _finite(x):
+    return x if x is not None and math.isfinite(x) else None
+
+
+def _loss_state(d: Path, n_devices: int) -> str:
+    """'ok', 'nonfinite' (a failed run) or 'missing: ...' (a refusal)."""
+    nonfinite = False
+    for row in pilot._read_metrics(d):
+        tl = row.get("test_loss")
+        if not isinstance(tl, list) or len(tl) != n_devices or \
+                any(isinstance(x, bool) or not isinstance(x, (int, float)) for x in tl):
+            return f"missing: round {row.get('round')} has a missing test loss ({tl!r})"
+        nonfinite = nonfinite or not all(math.isfinite(x) for x in tl)
+    return "nonfinite" if nonfinite else "ok"
+
+
+def _summary_runs(out_dir: Path, mu: float) -> dict:
+    """``{tag: (group, seed, cfg)}`` for the 40 new runs, the 4 canaries and the published B and fedavg runs."""
+    runs = {}
+    for s in mx.SEEDS:
+        for label in LABELS:
+            runs[f"{label}_s{s}"] = (label, s, extra_config(label, s, out_dir, mu=mu))
+    for s in CANARY_SEEDS:
+        for arm in CANARY_ARMS:
+            runs[f"canary_{arm}_s{s}"] = ("canary", s, canary_config(arm, s, out_dir))
+    for s in mx.SEEDS:
+        for arm in PUBLISHED_USED:
+            runs[f"main/{arm}_s{s}"] = ("published", s, mx.main_config(s, arm, out_dir))
+    return runs
+
+
+def _summary_problems(runs: dict) -> tuple[list[str], dict, list[str]]:
+    problems, provs, datas, failed = [], {}, {}, []
+    for tag, (group, s, cfg) in runs.items():
+        d = Path(cfg.out_dir) / cfg.name
+        got = {k: v for k, v in pilot.read_json(d / "config.json", f"run {tag} config.json").items()
+               if k != "out_dir"} if (d / "config.json").exists() else None
+        if got is None:
+            problems.append(f"{tag}: config.json missing")
+        elif pilot.diff_keys(got, pilot.cfg_dict(cfg)):
+            problems.append(f"{tag}: config differs from the declared config in "
+                            f"{pilot.diff_keys(got, pilot.cfg_dict(cfg))}")
+        state = _loss_state(d, cfg.n_devices)
+        if state.startswith("missing"):
+            problems.append(f"{tag}: {state}")
+        elif state == "nonfinite":
+            if group == "published":
+                problems.append(f"{tag}: published run has a non-finite test loss")
+            else:
+                failed.append(tag)
+        for name, store in (("provenance.json", provs), ("data.json", datas)):
+            p = d / name
+            if not p.exists():
+                problems.append(f"{tag}: {name} missing")
+            else:
+                store[tag] = pilot.read_json(p, f"run {tag} {name}")
+
+    for tag, (group, s, _) in runs.items():
+        prov = provs.get(tag)
+        if prov is None:
+            continue
+        if prov.get("dirty"):
+            problems.append(f"{tag}: run started with a dirty tree: {prov['dirty']!r}")
+        if group == "published" and prov.get("head") != PUBLISHED_HEAD:
+            problems.append(f"{tag}: published run is at commit {prov.get('head')!r}, not "
+                            f"{PUBLISHED_HEAD[:7]} ({PUBLISHED_HEAD})")
+        if group == "published":
+            continue
+        ref = f"main/{mx.B}_s{s}"
+        if ref in provs:
+            for k in MACHINE_KEYS:
+                if prov.get(k) != provs[ref].get(k):
+                    problems.append(f"{tag}: {k}={prov.get(k)!r} differs from {ref} ({provs[ref].get(k)!r})")
+        if tag in datas and ref in datas:
+            keys = [k for k in pilot.DATA_KEYS if json.dumps(datas[tag].get(k), sort_keys=True)
+                    != json.dumps(datas[ref].get(k), sort_keys=True)]
+            if keys:
+                problems.append(f"{tag}: data.json differs from {ref} in {keys}")
+
+    for label in LABELS:
+        heads = {provs[t].get("head") for t, (g, _, _) in runs.items() if g == label and t in provs}
+        if len(heads) > 1:
+            problems.append(f"the 10 {label} runs are not all at one commit: {sorted(map(str, heads))}")
+    for s in CANARY_SEEDS:
+        heads = {provs[t].get("head") for t, (g, s2, _) in runs.items() if g == "canary" and s2 == s and t in provs}
+        if len(heads) > 1:
+            problems.append(f"the two canaries of seed {s} (one machine) are not at one commit: "
+                            f"{sorted(map(str, heads))}")
+    return problems, provs, failed
+
+
+def _compare(ours, theirs) -> dict:
+    """Paired over the seeds where both values exist: wins = ours strictly lower; diff = theirs - ours."""
+    pairs = [(a, b) for a, b in zip(ours, theirs) if a is not None and b is not None]
+    if not pairs:
+        return {"wins": 0, "n": 0, "mean_diff": None, "ci_95": None}
+    a, b = np.array(pairs, dtype=float).T
+    diff = b - a
+    return {"wins": paired_wins(a, b), "n": len(pairs), "mean_diff": float(diff.mean()),
+            "ci_95": list(bootstrap_ci(diff))}
+
+
+def _audit(d: Path) -> list[dict] | None:
+    p = d / "audit.jsonl"
+    return read_audit(p) if p.exists() else None
+
+
+def summarize(out_dir, mu_file=MU_FILE) -> dict | None:
+    out_dir = Path(out_dir)
+    mu = read_mu(mu_file)
+    runs = _summary_runs(out_dir, mu)
+    missing = [t for t, (_, _, cfg) in runs.items() if not pilot.run_is_complete(Path(cfg.out_dir) / cfg.name, cfg)]
+    if missing:
+        print(f"missing or incomplete runs ({len(missing)}): " + ", ".join(missing))
+        return None
+    problems, provs, failed = _summary_problems(runs)
+    if problems:
+        print("REFUSING TO SUMMARIZE; problems found:")
+        for p in problems:
+            print("  - " + p)
+        raise SystemExit(1)
+
+    def d(tag):
+        cfg = runs[tag][2]
+        return Path(cfg.out_dir) / cfg.name
+
+    seeds = list(mx.SEEDS)
+    worst = {l: [None if f"{l}_s{s}" in failed else _finite(pilot.worst_loss_of(d(f"{l}_s{s}"))) for s in seeds]
+             for l in LABELS}
+    acc = {l: [None if f"{l}_s{s}" in failed else _finite(mx.mean_acc_of(d(f"{l}_s{s}"))) for s in seeds]
+           for l in LABELS}
+    published = {a: [pilot.worst_loss_of(d(f"main/{a}_s{s}")) for s in seeds] for a in PUBLISHED_USED}
+    pub_acc = {a: [_finite(mx.mean_acc_of(d(f"main/{a}_s{s}"))) for s in seeds] for a in PUBLISHED_USED}
+    b_vs = {l: _compare(published[mx.B], worst[l]) for l in LABELS}
+    fp = _compare(worst["fedprox"], published["fedavg"])
+    fp = {**fp, "mean_diff": None if fp["mean_diff"] is None else -fp["mean_diff"],
+          "ci_95": None if fp["ci_95"] is None else sorted(-x for x in fp["ci_95"])}
+    gap, gap_n = {}, {}
+    for l in LABELS:
+        pairs = [(a, f) for a, f, w in zip(acc[l], pub_acc["fedavg"], worst[l])
+                 if a is not None and f is not None and w is not None]
+        gap_n[l] = len(pairs)
+        gap[l] = 100 * float(np.mean([a - f for a, f in pairs])) if pairs else None
+
+    canary, canary_heads = {}, {}
+    for s in CANARY_SEEDS:
+        canary_heads[f"s{s}"] = provs[f"canary_{CANARY_ARMS[0]}_s{s}"].get("head")
+        for arm in CANARY_ARMS:
+            tag = f"canary_{arm}_s{s}"
+            if tag in failed:
+                canary[f"{arm}_s{s}"] = {"identical": False, "max_abs_diff": None, "worst_measure_diff": None}
+            else:
+                canary[f"{arm}_s{s}"] = canary_result(d(tag), d(f"main/{arm}_s{s}"))
+
+    forced, n_rounds = [], 0
+    for s in seeds:
+        recs = _audit(d(f"vote_referee_s{s}"))
+        forced.append(None if recs is None else sum(1 for r in recs if r.get("forced") is True))
+        n_rounds += 0 if recs is None else len(recs)
+    ratios = []
+    for s in seeds:
+        for r in _audit(d(f"fedmgda_s{s}")) or []:
+            u, m = r.get("update_norm"), r.get("median_norm")
+            if isinstance(u, (int, float)) and isinstance(m, (int, float)) and m != 0 and math.isfinite(u / m):
+                ratios.append(u / m)
+    void_dir = out_dir / "extra_void"
+    voided = sorted(p.name for p in void_dir.iterdir() if p.is_dir()) if void_dir.exists() else []
+    heads = {"published": PUBLISHED_HEAD,
+             **{l: provs[f"{l}_s{seeds[0]}"].get("head") for l in LABELS}, "canary": canary_heads}
+
+    fmt = lambda v, w=14: f"{'failed':>{w}}" if v is None else f"{v:>{w}.4f}"
+    cols = [mx.B, "fedavg", *LABELS]
+    print(f"{'seed':>5} " + " ".join(f"{c:>22}" for c in cols))
+    for i, s in enumerate(seeds):
+        vals = [published[mx.B][i], published["fedavg"][i]] + [worst[l][i] for l in LABELS]
+        print(f"{s:>5} " + " ".join(fmt(v, 22) for v in vals))
+    print(f"{'mean':>5} " + " ".join(fmt(float(np.mean([x for x in v if x is not None])) if any(
+        x is not None for x in v) else None, 22) for v in [published[mx.B], published["fedavg"], *worst.values()]))
+    ci = lambda c: "n/a" if c["ci_95"] is None else f"{c['ci_95'][0]:+.4f} to {c['ci_95'][1]:+.4f}"
+    md = lambda c: "n/a" if c["mean_diff"] is None else f"{c['mean_diff']:+.4f}"
+    for l in LABELS:
+        c = b_vs[l]
+        print(f"B lower than {l} on {c['wins']} of {c['n']} seeds; mean ({l} - B) {md(c)} "
+              f"(95% bootstrap CI {ci(c)})")
+    print(f"fedprox lower than fedavg on {fp['wins']} of {fp['n']} seeds; mean (fedprox - fedavg) {md(fp)} "
+          f"(95% bootstrap CI {ci(fp)})")
+    print("mean accuracy, last 3 rounds: " + ", ".join(
+        f"{l} {100 * np.mean([a for a in acc[l] if a is not None]):.2f}%" if any(a is not None for a in acc[l])
+        else f"{l} n/a" for l in LABELS))
+    print("accuracy gap to fedavg: " + ", ".join(
+        f"{l} {'n/a' if gap[l] is None else f'{gap[l]:+.2f}'} points (n={gap_n[l]})" for l in LABELS))
+    for k, c in canary.items():
+        print(f"canary {k}: identical {c['identical']}, max abs diff {c['max_abs_diff']}, "
+              f"worst-measure diff {c['worst_measure_diff']}")
+    total = sum(x for x in forced if x is not None)
+    print(f"vote_referee forced rounds per seed {forced}; total {total} of {n_rounds}")
+    ratio = float(np.mean(ratios)) if ratios else None
+    print(f"fedmgda mean update_norm / median_norm: {ratio}")
+    print(f"failed runs: {failed or 'none'}; voided runs: {voided or 'none'}")
+    print("commits: " + ", ".join(f"{k} {v}" for k, v in heads.items()))
+    for n in NOTES:
+        print(n)
+
+    summary = {"seeds": seeds, "labels": list(LABELS), "worst": worst, "accuracy": acc,
+               "published": published, "b_vs": b_vs, "fedprox_vs_fedavg": fp,
+               "accuracy_gap_vs_fedavg_points": gap, "canary": canary,
+               "forced_rounds": {"per_seed": forced, "total": total, "rounds": n_rounds},
+               "fedmgda_norm_ratio": ratio, "failed_runs": failed, "voided_runs": voided, "heads": heads,
+               "chosen_mu": mu, "dev_grid": json.loads(Path(mu_file).read_text()), "notes": list(NOTES),
+               "provenance": provs}
+    path = out_dir / "extra" / "summary.json"
+    path.write_text(json.dumps(summary, indent=2, allow_nan=False))
+    print(f"wrote {path}")
+    return summary
+
+
 def _csv_ints(s):
     return [int(x) for x in s.split(",") if x.strip()]
 
@@ -361,7 +614,10 @@ def main(argv=None, base_factory=None, git_checks=True, mu_file=None):
     if a.dev_grid:
         return run_dev_grid(out_dir, base_factory, git_checks)
     if a.summarize_only:
-        raise SystemExit("refusing: --summarize-only is not available in this version of the script")
+        out = summarize(out_dir, mu_file)
+        if out is None:
+            raise SystemExit(1)
+        return out
     if a.redo_arm is not None:
         redo(a.redo_arm, a.seeds, out_dir, base_factory, git_checks, mu_file)
     else:

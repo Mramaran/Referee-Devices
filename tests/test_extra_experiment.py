@@ -353,3 +353,185 @@ def test_main_dev_grid_resolves_out_dir(tmp_path, monkeypatch):
     ex.main(["--dev-grid", "--out-dir", str(tmp_path)], git_checks=False)
     ex.main(["--dev-grid", "--out-dir", "runs"], git_checks=False)
     assert got == [(tmp_path, False), (ex.ROOT / "runs", False)]
+
+
+# --- Task 9: the summary ----------------------------------------------------------------------
+
+EXTRA_LOSS = {"sb64": 0.45, "vote_referee": 0.50, "fedmgda": 0.35, "fedprox": 0.55}
+
+
+def _extra_prov(d, head="new1", hostname="H"):
+    (Path(d) / "provenance.json").write_text(json.dumps(
+        {"head": head, "freeze_sha": head, "dirty": "", "hostname": hostname, "python": "3.11.9",
+         **LIBS, "numpy": "1.26.4", "datasets": "3.1.0", "flwr": "1.13.1", "gpu": "RTX"}))
+
+
+def _extra(out, losses=EXTRA_LOSS, head="new1", mu=0.1):
+    """All 40 runs/extra/<label>_s<seed>/ folders and the 4 canaries, as run_seeds leaves them."""
+    for s in ex.mx.SEEDS:
+        for label in ex.LABELS:
+            cfg = ex.extra_config(label, s, out, mu=mu)
+            d = Path(cfg.out_dir) / cfg.name
+            _write_metrics(d, cfg, losses[label]); _data_json(d); _extra_prov(d, head)
+            recs = []
+            for r in range(1, 31):
+                rec = {"round": r, "w": [0.25] * 4}
+                if label == "vote_referee":
+                    rec["forced"] = r <= 2
+                if label == "fedmgda":
+                    rec.update(update_norm=1.0, median_norm=2.0)
+                recs.append(json.dumps(rec))
+            (d / "audit.jsonl").write_text("\n".join(recs))
+    for s in ex.CANARY_SEEDS:
+        for arm in ex.CANARY_ARMS:
+            cfg = ex.canary_config(arm, s, out)
+            d = Path(cfg.out_dir) / cfg.name
+            _write_metrics(d, cfg, PUBLISHED_LOSS[arm]); _data_json(d); _extra_prov(d, head)
+
+
+@pytest.fixture
+def full(tmp_path):
+    _published(tmp_path, range(10)); _extra(tmp_path)
+    return tmp_path
+
+
+def test_summary_numbers(full, mu_file):
+    tmp_path = full
+    s = ex.summarize(tmp_path, mu_file)
+    assert s["b_vs"]["sb64"] == {"wins": 10, "n": 10, "mean_diff": pytest.approx(0.05), "ci_95": [pytest.approx(0.05)] * 2}
+    assert s["b_vs"]["fedmgda"]["wins"] == 0 and s["b_vs"]["fedmgda"]["mean_diff"] == pytest.approx(-0.05)
+    assert s["fedprox_vs_fedavg"]["wins"] == 10 and s["fedprox_vs_fedavg"]["mean_diff"] == pytest.approx(-0.05)
+    assert s["forced_rounds"]["total"] == 20 and s["fedmgda_norm_ratio"] == pytest.approx(0.5)
+    assert s["heads"]["published"] == ex.PUBLISHED_HEAD and s["heads"]["fedmgda"] == "new1"
+    assert s["chosen_mu"] == 0.1 and s["failed_runs"] == [] and len(s["notes"]) >= 5
+    assert json.loads((tmp_path / "extra" / "summary.json").read_text())["labels"] == list(ex.LABELS)
+
+
+def test_summary_other_keys(full, mu_file, capsys):
+    s = ex.summarize(full, mu_file)
+    assert s["seeds"] == list(range(10)) and s["worst"]["vote_referee"] == [pytest.approx(0.5)] * 10
+    assert s["accuracy"]["fedprox"] == [pytest.approx(0.8)] * 10
+    assert s["published"]["superquantile_referee"] == [pytest.approx(0.4)] * 10
+    assert s["published"]["fedavg"] == [pytest.approx(0.6)] * 10
+    assert s["accuracy_gap_vs_fedavg_points"] == {l: pytest.approx(0.0) for l in ex.LABELS}
+    assert s["forced_rounds"]["per_seed"] == [2] * 10 and s["forced_rounds"]["rounds"] == 300
+    assert set(s["canary"]) == {"superquantile_referee_s0", "fedavg_s0", "superquantile_referee_s5", "fedavg_s5"}
+    assert all(c == {"identical": True, "max_abs_diff": 0.0, "worst_measure_diff": 0.0} for c in s["canary"].values())
+    assert s["heads"]["canary"] == {"s0": "new1", "s5": "new1"} and s["voided_runs"] == []
+    assert s["dev_grid"] == {"chosen_mu": 0.1}
+    assert len(s["provenance"]) == 40 + 4 + 20 and s["provenance"]["fedmgda_s3"]["head"] == "new1"
+    assert any("oracle-gradient" in n for n in s["notes"]) and any("dev seeds" in n for n in s["notes"])
+    out = capsys.readouterr().out
+    assert "B lower than sb64 on 10 of 10 seeds" in out and "fedprox lower than fedavg on 10 of 10" in out
+
+
+def _metrics_rows(d, loss_of):
+    return "\n".join(json.dumps({"round": r, "test_loss": [loss_of(r, i) for i in range(8)], "test_acc": [0.8] * 8})
+                     for r in range(31))
+
+
+def test_canary_result(tmp_path):
+    old, new = tmp_path / "old", tmp_path / "new"
+    old.mkdir(); new.mkdir()
+    base = lambda r, i: 0.5 + 0.01 * i              # device 7 is the worst one
+    (old / "metrics.jsonl").write_text(_metrics_rows(old, base))
+    (new / "metrics.jsonl").write_text(_metrics_rows(new, base))
+    assert ex.canary_result(new, old) == {"identical": True, "max_abs_diff": 0.0, "worst_measure_diff": 0.0}
+    (new / "metrics.jsonl").write_text(_metrics_rows(new, lambda r, i: base(r, i) + (0.01 if (r, i) == (30, 7) else 0)))
+    got = ex.canary_result(new, old)
+    assert got["identical"] is False
+    assert got["max_abs_diff"] == pytest.approx(0.01)
+    assert got["worst_measure_diff"] == pytest.approx(0.01 / 3)
+
+
+def test_missing_run_returns_none(full, mu_file, capsys):
+    import shutil
+    shutil.rmtree(full / "extra" / "fedprox_s7")
+    (full / "extra" / "canary_fedavg_s5" / "metrics.jsonl").write_text("")      # incomplete
+    assert ex.summarize(full, mu_file) is None
+    out = capsys.readouterr().out
+    assert "fedprox_s7" in out and "canary_fedavg_s5" in out and "missing or incomplete" in out
+    assert not (full / "extra" / "summary.json").exists()
+
+
+def _edit_json(p, **kv):
+    p.write_text(json.dumps({**json.loads(p.read_text()), **kv}))
+
+
+def _break(out, how):
+    if how == "published_head":
+        _edit_json(out / "main" / "fedavg_s3" / "provenance.json", head="0123456789")
+    elif how == "two_heads_in_one_arm":
+        _edit_json(out / "extra" / "fedmgda_s4" / "provenance.json", head="new2")
+    elif how == "dirty":
+        _edit_json(out / "extra" / "sb64_s2" / "provenance.json", dirty=" M referee/mix.py")
+    elif how == "data":
+        _data_json(out / "extra" / "vote_referee_s6", split="other")
+    elif how == "hostname":
+        _edit_json(out / "extra" / "fedprox_s8" / "provenance.json", hostname="NIRMAL")
+    elif how == "missing_loss":
+        p = out / "extra" / "sb64_s1" / "metrics.jsonl"
+        rows = [json.loads(l) for l in p.read_text().splitlines()]
+        rows[12]["test_loss"][3] = None
+        p.write_text("\n".join(json.dumps(r) for r in rows))
+
+
+@pytest.mark.parametrize("break_it,msg", [
+    ("published_head", "8fb6017"), ("two_heads_in_one_arm", "one commit"), ("dirty", "dirty"),
+    ("data", "split_hashes"), ("hostname", "hostname"), ("missing_loss", "missing")])
+def test_summary_refusals(full, mu_file, capsys, break_it, msg):
+    _break(full, break_it)
+    with pytest.raises(SystemExit) as e:
+        ex.summarize(full, mu_file)
+    assert e.value.code == 1
+    out = capsys.readouterr().out
+    assert "REFUSING" in out and msg in out
+    assert not (full / "extra" / "summary.json").exists()
+
+
+def test_summary_refuses_canaries_of_one_machine_on_two_commits(full, mu_file, capsys):
+    _edit_json(full / "extra" / "canary_fedavg_s5" / "provenance.json", head="new2")
+    with pytest.raises(SystemExit):
+        ex.summarize(full, mu_file)
+    assert "canar" in capsys.readouterr().out
+
+
+def test_canaries_of_two_machines_may_differ(full, mu_file):
+    for arm in ex.CANARY_ARMS:
+        _edit_json(full / "extra" / f"canary_{arm}_s5" / "provenance.json", head="new3")
+    assert ex.summarize(full, mu_file)["heads"]["canary"] == {"s0": "new1", "s5": "new3"}
+
+
+def test_arms_may_be_on_different_commits(full, mu_file):
+    _set_heads(full, "fedmgda", range(10), "new2")
+    s = ex.summarize(full, mu_file)
+    assert s["heads"]["fedmgda"] == "new2" and s["heads"]["sb64"] == "new1"
+
+
+def test_non_finite_run_is_reported_as_failed_not_refused(full, mu_file, capsys):
+    p = full / "extra" / "vote_referee_s3" / "metrics.jsonl"
+    rows = [json.loads(l) for l in p.read_text().splitlines()]
+    rows[29]["test_loss"][5] = float("nan")
+    p.write_text("\n".join(json.dumps(r) for r in rows))
+    s = ex.summarize(full, mu_file)
+    assert s["failed_runs"] == ["vote_referee_s3"]
+    assert s["worst"]["vote_referee"][3] is None and s["accuracy"]["vote_referee"][3] is None
+    assert s["b_vs"]["vote_referee"]["n"] == 9 and s["b_vs"]["vote_referee"]["wins"] == 9
+    assert s["b_vs"]["sb64"]["n"] == 10
+    assert "on 9 of 9 seeds" in capsys.readouterr().out
+    text = (full / "extra" / "summary.json").read_text()
+    assert "NaN" not in text and json.loads(text)["worst"]["vote_referee"][3] is None
+
+
+def test_void_folders_are_listed(full, mu_file):
+    (full / "extra_void" / "fedmgda_s5__aaaaaaa").mkdir(parents=True)
+    assert ex.summarize(full, mu_file)["voided_runs"] == ["fedmgda_s5__aaaaaaa"]
+
+
+def test_main_summarize_only(full, mu_file):
+    s = ex.main(["--summarize-only", "--out-dir", str(full)], git_checks=False, mu_file=mu_file)
+    assert s["labels"] == list(ex.LABELS)
+    (full / "extra" / "sb64_s0" / "metrics.jsonl").write_text("")
+    with pytest.raises(SystemExit) as e:
+        ex.main(["--summarize-only", "--out-dir", str(full)], git_checks=False, mu_file=mu_file)
+    assert e.value.code == 1
