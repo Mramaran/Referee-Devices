@@ -34,7 +34,8 @@ def test_same_seed_same_result(tmp_path, tiny_factory):
     load = lambda d: [json.loads(l)["test_loss"] for l in open(d / "metrics.jsonl")]
     assert load(a) == load(b)
 
-@pytest.mark.parametrize("arm", ["fedavg", "uniform", "referee", "referee_trainers_only"])
+@pytest.mark.parametrize("arm", ["fedavg", "uniform", "referee", "referee_trainers_only",
+                                 "superquantile", "superquantile_referee"])
 def test_every_arm_runs(tmp_path, tiny_factory, arm):
     run(RunConfig(name=arm, seed=100, rounds=2, arm=arm, infer_quant="fp32", out_dir=str(tmp_path)), tiny_factory)
 

@@ -43,3 +43,133 @@
 - `RunConfig.lr` and `[tool.flwr.app.config] lr` set to 1e-4 (was 5e-4). Full test suite passes.
 - score_batch stays 64 in the code until the agreement check and stall check settle it
   (see `docs/midway/PILOT_RUNBOOK.md`).
+
+## Pilot result: GATE FAIL (run by the teammate, recorded 2 Dec)
+
+- Source: `docs/midway/pilot_summary.json`, the `runs/pilot/summary.json` written by
+  `scripts/pilot.py` on the teammate's machine (host NIRMAL, RTX 4060 Laptop GPU) and sent to
+  the team leader directly.
+- Frozen config: 4 trainers + 4 inference-only, 30 rounds, lr 1e-4, score_batch 256, 4-bit
+  referees. Freeze commit `620cac5`; working tree clean for all 15 runs.
+- The 15 run folders (config, data fingerprints, per-round metrics, full audit log, provenance)
+  are in `docs/midway/pilot_runs/`, copied from the teammate's `runs/pilot/`. Recomputing the
+  worst-device loss from each `metrics.jsonl` reproduces every number in the summary.
+- **Still not in this repository:** the freeze commit `620cac5` and the agreement-check record
+  (`agreement_sb*.json`) exist only on that machine.
+- Rounds with no update, of 30: referee 28, 23, 25, 22, 26 (seeds 100-104); trainers-only 24,
+  20, 24, 27, 25; uniform 0 on every seed.
+- Wall time per 8-node run: 20.9 to 27.9 min, mean 23.7; 5.9 h for the 15 runs.
+- Worst-device test loss, mean of the last 3 rounds (lower is better):
+
+| Seed | Referee | Uniform | Trainers-only |
+|---|---|---|---|
+| 100 | 0.790 | 0.510 | 0.490 |
+| 101 | 0.585 | 0.526 | 0.526 |
+| 102 | 0.472 | 0.437 | 0.476 |
+| 103 | 0.479 | 0.400 | 0.797 |
+| 104 | 1.117 | 0.501 | 0.551 |
+
+- Wins against uniform: 0 of 5. Wins against trainers-only: 2 of 5. The rule needed 4 of 5
+  against both, so the gate fails and the pre-declared switch to superquantile aggregation
+  applies. See `docs/superpowers/specs/2026-12-02-superquantile-fallback-design.md`.
+- Pilot seeds 100-104 are used up; they are not rerun with other settings.
+
+## Bake-off: superquantile fallback (dev seeds 200-201, run 2 Dec)
+
+- Command (branch `superquantile-fallback`, code at `c5477e2`):
+  `HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1 .venv/bin/python scripts/bakeoff.py 2>&1 | tee -a runs/bakeoff.log`
+- Settings, as in the pilot: 4 trainers + 4 inference-only, 30 rounds, lr 1e-4,
+  score_batch 256, 4-bit referees, lam 1, tail_frac 0.25, se_cut 1.
+- Machine: RTX 4060 laptop GPU (8 GB). The run was stopped once during
+  `superquantile_referee_s200` (round 4) and restarted with the same command; that run was
+  redone from round 0 and the finished `superquantile_s200` was skipped.
+- Worst-device test loss over all 8 devices, mean of the last 3 rounds (lower is better):
+
+| Seed | A: superquantile | B: superquantile_referee | Uniform |
+|---|---|---|---|
+| 200 | 0.759 | 0.444 | 0.505 |
+| 201 | 0.464 | 0.354 | 0.635 |
+
+- `B lower than A on 2 of 2 seeds` -> **chosen: `superquantile_referee`** (rule fixed in the
+  design before any run). A is reported as a comparison row.
+- The warning "the chosen arm is worse than uniform on both seeds" was **not** printed: B is
+  lower than uniform on both dev seeds.
+- Soundness: in all four superquantile runs every round has `no_update` false and weights
+  summing to 1 (30 of 30 rounds each). The stall is gone.
+- Wall time per run: 1145 to 1221 s (19.1 to 20.4 min); `superquantile_s200` took 1170 s.
+- Summary: `docs/midway/bakeoff_summary.json` (copy of `runs/bakeoff/summary.json`).
+- Dev-seed results only; nothing here was run on pilot seeds 100-104 or main seeds 0-9.
+
+## Main experiment: declared before any run (2 Dec)
+
+Written and committed before any main seed (0-9) is run. Nothing here changes after a result
+is seen.
+
+- Script: `scripts/main_experiment.py`. Seeds 0-9, all five arms of a seed on one machine.
+- Arms: `superquantile_referee` (B, the fallback chosen by the bake-off), `uniform`,
+  `fedavg`, `referee_trainers_only`, `superquantile` (A, comparison row).
+- Settings, as in the pilot and the bake-off: 4 trainers + 4 inference-only, 30 rounds,
+  lr 1e-4, score_batch 256, 4-bit referees, lam 1, tail_frac 0.25, se_cut 1. They are set
+  explicitly in the script (the repository's `RunConfig` default `score_batch` is 64).
+- Measure: worst-device test loss over all 8 devices, mean of the last 3 rounds. Paired by
+  seed; B wins a seed against an arm when its value is strictly lower.
+- Reported for B against each other arm: wins out of 10, mean reduction with a 95% bootstrap
+  interval. Accuracy: mean over devices of test accuracy, mean of the last 3 rounds; B's gap
+  to `fedavg` in percentage points.
+- Claim: the Round 1 claim (lower worst-device loss in at least 9 of 10 paired seeds) is
+  reported as not met, as declared when the pilot gate failed. No new pass/fail claim is
+  made for the fallback; the numbers above are reported as they come out.
+- Soundness: every run records its git commit, GPU and library versions. The summary refuses
+  runs from different commits, from a dirty tree, or with the arms of one seed on different
+  data or hardware.
+- Not in this experiment: the zeroth-order baseline, FedProx-LoRA, FedMGDA+, the dropout sweep
+  and the ablations (not built yet).
+
+## Main experiment result (seeds 0-9, finished 3 Dec)
+
+- Commit `8fb6017` on both machines; clean tree for all 50 runs. Seeds 0-4 on the teammate's
+  machine (RTX 4060 laptop, WSL), seeds 5-9 on this one (RTX 4060 laptop). Run times
+  1105-2003 s each (seeds 5-9 here: 1105-1236 s; seeds 0-4 on the teammate's machine: up to
+  2003 s); each half took about 8-9 h, run in parallel overnight.
+- Command for the summary: `python scripts/main_experiment.py --summarize-only` (output in
+  `docs/midway/main_summary.json`). The script accepted every run (same commit, same data
+  within each seed, same hardware within each seed).
+- Worst-device test loss over all 8 devices, mean of the last 3 rounds (lower is better):
+
+| Seed | B: superquantile_referee | Uniform | FedAvg | Trainers-only | A: superquantile |
+|---|---|---|---|---|---|
+| 0 | 0.513 | 0.449 | 0.489 | 0.485 | 0.460 |
+| 1 | 0.398 | 0.487 | 0.393 | 0.642 | 0.548 |
+| 2 | 0.394 | 0.413 | 0.352 | 0.424 | 0.440 |
+| 3 | 0.469 | 0.466 | 0.482 | 0.420 | 0.461 |
+| 4 | 0.437 | 0.716 | 0.469 | 0.521 | 0.851 |
+| 5 | 0.573 | 0.488 | 0.425 | 0.478 | 0.412 |
+| 6 | 0.481 | 0.457 | 0.503 | 0.445 | 0.613 |
+| 7 | 0.569 | 0.466 | 0.449 | 0.574 | 0.685 |
+| 8 | 0.433 | 0.708 | 0.411 | 0.740 | 0.629 |
+| 9 | 0.373 | 0.530 | 0.379 | 0.500 | 0.428 |
+| Mean | 0.464 | 0.518 | 0.435 | 0.523 | 0.553 |
+
+- B against each arm (wins of 10; mean reduction, 95% bootstrap interval):
+  - uniform: 5 of 10; +0.054 (-0.025 to +0.140)
+  - fedavg: 4 of 10; -0.029 (-0.067 to +0.003)
+  - trainers-only: 6 of 10; +0.059 (-0.014 to +0.141)
+  - superquantile (A): 7 of 10; +0.089 (+0.000 to +0.183)
+- Accuracy (mean over devices, last 3 rounds): B 89.23%, uniform 88.64%, fedavg 89.58%,
+  trainers-only 86.38%, A 87.90%. B minus fedavg: -0.36 points (within 1 point).
+- Claim: the Round 1 claim (at least 9 of 10 paired wins) is not met, as declared.
+- Soundness: in all 20 superquantile runs every round applied an update with weights
+  summing to 1 (no stall).
+
+### Figures (`python scripts/plot_main.py`, in `docs/midway/figures/`)
+
+- `worst_loss_by_arm.png`: worst-device loss per seed and arm, mean with 95% bootstrap interval.
+- `paired_vs_B.png`: each arm minus B, paired by seed; above zero means B was lower.
+- `worst_loss_curve.png`: worst-device loss per round, mean over the 10 seeds.
+- `proposer_share_B.png`: B's mean weight on each trainer's proposal, all rounds and seeds:
+  device 0 (60% of the data) 0.82, devices 1-3 0.03, 0.04, 0.10. Per seed, device 0's share
+  under B is 0.97, 0.97, 1.00, 0.83, 0.99, 0.62, 0.97, 0.76, 0.26, 0.87 (seeds 0-9). For
+  comparison, FedAvg (weights by example count) gives device 0 0.795 on average and uniform
+  gives 0.25. So B leaves the data-rich device about as dominant as FedAvg does; it does not
+  reduce its weight. The finals-checklist slide "the 60%-data node does not dominate" is not
+  supported by these runs; report it as a limit.

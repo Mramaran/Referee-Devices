@@ -61,7 +61,8 @@ def _assert_same_run(e, f):
         np.testing.assert_allclose(x["test_acc"], y["test_acc"], atol=1e-6)
 
 
-@pytest.mark.parametrize("arm", ["referee", "referee_trainers_only", "fedavg", "uniform"])
+@pytest.mark.parametrize("arm", ["referee", "referee_trainers_only", "fedavg", "uniform",
+                                 "superquantile", "superquantile_referee"])
 def test_every_arm_matches_engine(tmp_path, tiny_factory, arm):
     cfg = RunConfig(name="e", seed=100, rounds=3, arm=arm, lr=1e-2, infer_quant="fp32",
                     out_dir=str(tmp_path))
