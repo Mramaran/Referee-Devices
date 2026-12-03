@@ -296,3 +296,22 @@ def test_fedmgda_tiny_run(tmp_path, tiny_factory):
         assert {"gram", "update_norm", "median_norm"} <= set(rec)
         assert np.allclose(recompute_w(rec, cfg), rec["w"])
 
+
+
+def test_fedprox_tiny_run_differs_from_fedavg(tmp_path, tiny_factory):
+    kw = dict(seed=100, rounds=3, n_trainers=4, n_infer_only=4, lr=1e-2, infer_quant="fp32", out_dir=str(tmp_path))
+    a = run(RunConfig(name="a", arm="fedavg", **kw), tiny_factory)
+    p = run(RunConfig(name="p", arm="fedprox", mu=10.0, **kw), tiny_factory)
+    load = lambda d: [json.loads(l)["test_loss"] for l in open(d / "metrics.jsonl")]
+    assert load(a)[0] == load(p)[0] and load(a)[-1] != load(p)[-1]
+    recs = read_audit(p / "audit.jsonl")
+    assert all(r["mu"] == 10.0 and abs(sum(r["w"]) - 1) < 1e-12 for r in recs)
+    assert [r["w"] for r in recs] == [r["w"] for r in read_audit(a / "audit.jsonl")]
+
+
+def test_b_with_small_scoring_batch_runs(tmp_path, tiny_factory):
+    cfg = RunConfig(name="sb", seed=100, rounds=3, arm="superquantile_referee", n_trainers=4, n_infer_only=4,
+                    lr=1e-2, score_batch=8, infer_quant="fp32", out_dir=str(tmp_path))
+    d = run(cfg, tiny_factory)
+    for rec in read_audit(d / "audit.jsonl"):
+        assert abs(sum(rec["w"]) - 1) < 1e-9 and np.allclose(recompute_w(rec, cfg), rec["w"])

@@ -68,12 +68,14 @@ def aggregate(arm: str, deltas: list[torch.Tensor], n_examples: list[int],
     if any(d.shape != shape for d in deltas):
         raise ValueError("all deltas must have the same shape")
 
-    if arm == "fedavg":
+    if arm in ("fedavg", "fedprox"):
         sizes = np.asarray(n_examples, dtype=np.float64)
         if sizes.shape != (k,) or sizes.sum() <= 0:
             raise ValueError("n_examples must have one entry per delta and a positive sum")
         mixed = list(deltas)
-        result = _placeholder(sizes / sizes.sum(), len(rows), "fedavg")
+        result = _placeholder(sizes / sizes.sum(), len(rows), arm)
+        if arm == "fedprox":
+            result.extra = {"mu": cfg.mu}
     elif arm == "uniform":
         mixed = rescale_to_median(deltas)
         result = _placeholder(np.full(k, 1.0 / k), len(rows), "uniform")

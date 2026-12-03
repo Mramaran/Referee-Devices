@@ -106,3 +106,10 @@ def test_fedmgda_with_three_proposals():
     _, r = aggregate("fedmgda", d, [1] * 3, [None] * 8, np.zeros(8), 4, RunConfig(name="t", seed=0, arm="fedmgda"), owner=[0, 2, 3])
     assert np.allclose(r.w, 1 / 3)
 
+
+
+def test_fedprox_aggregates_exactly_like_fedavg():
+    d = [torch.ones(3), 3 * torch.ones(3)]
+    a, ra = aggregate("fedavg", d, [60, 40], [None] * 4, np.zeros(4), 2, RunConfig(name="t", seed=0))
+    b, rb = aggregate("fedprox", d, [60, 40], [None] * 4, np.zeros(4), 2, RunConfig(name="t", seed=0, arm="fedprox", mu=0.1))
+    assert torch.equal(a, b) and np.array_equal(ra.w, rb.w) and rb.extra == {"mu": 0.1} and ra.extra is None
