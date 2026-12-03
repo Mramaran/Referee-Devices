@@ -280,11 +280,12 @@ def _set_heads(out, label, seeds, head):
 
 
 def _golden(monkeypatch, returncode):
+    """Stub the same-machine golden check: no differences when returncode is 0."""
     calls = []
-    def run(args, **kw):
-        calls.append((list(args), kw.get("cwd")))
-        return ex.subprocess.CompletedProcess(args, returncode)
-    monkeypatch.setattr(ex.subprocess, "run", run)
+    def check():
+        calls.append("golden")
+        return [] if returncode == 0 else ["fedavg: the trace differs from 8fb6017's"]
+    monkeypatch.setattr(ex, "_golden_check", check)
     return calls
 
 
@@ -299,7 +300,7 @@ def test_main_redo_arm(tmp_path, monkeypatch, mu_file):
     seen.clear()
     ex.main(["--redo-arm", "fedmgda", "--seeds", "5,6", "--out-dir", str(tmp_path)],
             git_checks=False, mu_file=mu_file)
-    assert calls == [([ex.sys.executable, "-m", "pytest", "tests/test_golden.py", "-q"], ex.ROOT)]
+    assert calls == ["golden"]
     assert seen == ["extra/fedmgda_s5", "extra/fedmgda_s6"]           # other arms skipped as complete
     assert sorted(p.name for p in (tmp_path / "extra_void").iterdir()) == \
         ["fedmgda_s5__aaaaaaa", "fedmgda_s6__aaaaaaa"]
@@ -603,20 +604,60 @@ def test_notes_use_the_spec_wording():
     assert any("no agreement record at 64" in n for n in ex.NOTES)
 
 
-def test_redo_arm_refuses_clearly_without_pytest(tmp_path, monkeypatch, mu_file):
-    _published(tmp_path, [5])
-    seen = _recording(monkeypatch)
-    ex.run_seeds([5], tmp_path, git_checks=False, mu_file=mu_file, now=NOW)
-    _set_heads(tmp_path, "fedmgda", [5], "aaaaaaa1234")
-    monkeypatch.setattr(ex, "_current_head", lambda: "bbbbbbb5678")
-    monkeypatch.setattr(ex.pilot, "collect_provenance", lambda info: {**info, **NOW})
-    calls = _golden(monkeypatch, 1)
+def test_golden_check_refuses_clearly_without_pytest(monkeypatch):
     real_find_spec = ex.importlib.util.find_spec
     monkeypatch.setattr(ex.importlib.util, "find_spec",
                         lambda name, *a: None if name == "pytest" else real_find_spec(name, *a))
-    seen.clear()
+    monkeypatch.setattr(ex.subprocess, "run", lambda *a, **k: pytest.fail("must not run anything"))
     with pytest.raises(SystemExit, match="pytest is not installed"):
-        ex.main(["--redo-arm", "fedmgda", "--seeds", "5", "--out-dir", str(tmp_path)],
-                git_checks=False, mu_file=mu_file)
-    assert calls == [] and seen == []
-    assert (tmp_path / "extra" / "fedmgda_s5").is_dir() and not (tmp_path / "extra_void").exists()
+        ex._golden_check()
+
+
+def _trace(commit, **arms):
+    base = {"b": [[0.1, 0.2]], "w": [[1.0, 0.0]], "test_loss": [[0.5, float("nan")]]}
+    return {"commit": commit, "arms": {a: {**base, **arms.get(a, {})} for a in ("fedavg", "referee")}}
+
+
+def test_golden_differences():
+    old, new = _trace(ex.PUBLISHED_HEAD), _trace("bbbbbbb5678")
+    assert ex.golden_differences(old, new) == []                      # NaN compares equal to itself
+    changed = _trace("bbbbbbb5678", referee={"w": [[0.9, 0.1]]})
+    assert ex.golden_differences(old, changed) == ["referee: the trace differs from 8fb6017's"]
+    assert any("8fb6017" in p and "recorded at" in p for p in ex.golden_differences(_trace("abc"), new))
+    missing = _trace("bbbbbbb5678"); del missing["arms"]["fedavg"]
+    assert ex.golden_differences(old, missing) == ["fedavg: the trace differs from 8fb6017's"]
+
+
+def test_golden_check_records_both_commits_on_this_machine_and_cleans_up(monkeypatch):
+    calls = []
+    def run(args, cwd=None, **kw):
+        args = [str(a) for a in args]
+        calls.append((args, str(cwd)))
+        if args[:3] == ["git", "worktree", "add"]:
+            Path(args[-2]).mkdir(parents=True)
+        elif "record.py" in " ".join(args):
+            assert (Path(cwd) / "tests" / "golden" / "record.py").exists()
+            commit = ex.PUBLISHED_HEAD if cwd != ex.ROOT else "bbbbbbb5678"
+            Path(args[-1]).write_text(json.dumps(_trace(commit)))
+        return ex.subprocess.CompletedProcess(args, 0)
+    monkeypatch.setattr(ex.subprocess, "run", run)
+    assert ex._golden_check() == []
+    kinds = [a[:3] if a[0] == "git" else ["record", c == str(ex.ROOT)] for a, c in calls]
+    assert kinds == [["git", "worktree", "add"], ["record", False], ["record", True],
+                     ["git", "worktree", "remove"]]
+    assert calls[0][0][-1] == ex.PUBLISHED_HEAD
+
+
+def test_golden_check_removes_the_worktree_when_recording_fails(monkeypatch):
+    calls = []
+    def run(args, cwd=None, **kw):
+        args = [str(a) for a in args]
+        calls.append(args)
+        if args[:3] == ["git", "worktree", "add"]:
+            Path(args[-2]).mkdir(parents=True)
+            return ex.subprocess.CompletedProcess(args, 0)
+        return ex.subprocess.CompletedProcess(args, 0 if args[0] == "git" else 1)
+    monkeypatch.setattr(ex.subprocess, "run", run)
+    with pytest.raises(SystemExit, match="record"):
+        ex._golden_check()
+    assert calls[-1][:3] == ["git", "worktree", "remove"]

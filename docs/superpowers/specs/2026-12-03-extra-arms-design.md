@@ -282,7 +282,11 @@ before the runs)
 - A bug found in a new arm after any of its main-seed runs finished: fix it and redo all 10
   runs of that arm only, at the new commit. `--redo-arm <label>` moves that arm's folders to
   `runs/extra_void/<label>_s<seed>__<old commit>/` (never deleted) and reruns them; it
-  refuses unless the full test suite's golden test passes at the new commit. The notes
+  refuses unless the golden trace of the six existing arms, recorded on the same machine at
+  `8fb6017` (temporary worktree) and at the new commit, is identical. (Amended 3 Dec, before
+  any run: the stored fixture's 1e-6 tolerance is too tight for another CPU, measured
+  7.4e-6 on the teammate's machine, so the redo check compares two recordings made on the
+  machine that redoes.) The notes
   record what the bug was and that the first runs are void. Other arms' runs stand. A fix
   to shared code that changes another new arm's result means that arm is redone too.
 - A run with a non-finite test loss in any round: reported as a failed run and not redone.

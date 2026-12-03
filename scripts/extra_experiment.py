@@ -19,8 +19,10 @@ import argparse
 import importlib.util
 import json
 import math
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -299,12 +301,56 @@ def _current_head() -> str:
     return pilot._git("rev-parse", "HEAD").strip()
 
 
-def _golden_test_passes() -> bool:
+GOLDEN_RECORDER = Path("tests") / "golden" / "record.py"
+
+
+def golden_differences(old: dict, new: dict) -> list[str]:
+    """Problems between a golden trace recorded at ``PUBLISHED_HEAD`` and one at the current commit.
+
+    Arms are compared through their JSON text, so the comparison is exact and a NaN equals itself.
+    """
+    problems = []
+    if not str(old.get("commit", "")).startswith(PUBLISHED_HEAD):
+        problems.append(f"the reference trace was recorded at {old.get('commit')!r}, not at {PUBLISHED_HEAD[:7]}")
+    old_arms, new_arms = old.get("arms", {}), new.get("arms", {})
+    for arm in sorted(set(old_arms) | set(new_arms)):
+        if json.dumps(old_arms.get(arm), sort_keys=True) != json.dumps(new_arms.get(arm), sort_keys=True):
+            problems.append(f"{arm}: the trace differs from {PUBLISHED_HEAD[:7]}'s")
+    return problems
+
+
+def _record_golden(cwd: Path, out: Path) -> dict:
+    r = subprocess.run([sys.executable, str(GOLDEN_RECORDER), "--out", str(out)], cwd=cwd)
+    if r.returncode != 0 or not out.exists():
+        raise SystemExit(f"refusing to redo: could not record the golden trace in {cwd}")
+    return json.loads(out.read_text())
+
+
+def _golden_check() -> list[str]:
+    """Record the six existing arms' golden trace at ``PUBLISHED_HEAD`` and at this commit, on
+    this machine, and return how they differ (empty: identical).
+
+    Comparing two recordings made here, instead of against the stored fixture, keeps the check
+    exact on any machine: a different CPU changes the last digits of both recordings alike.
+    """
     if importlib.util.find_spec("pytest") is None:
-        raise SystemExit(f"refusing to redo: pytest is not installed for {sys.executable}, so "
-                         "tests/test_golden.py cannot be run (install it from requirements.lock.txt)")
-    print("running tests/test_golden.py at this commit ...", flush=True)
-    return subprocess.run([sys.executable, "-m", "pytest", "tests/test_golden.py", "-q"], cwd=ROOT).returncode == 0
+        raise SystemExit(f"refusing to redo: pytest is not installed for {sys.executable}, so the "
+                         "golden trace cannot be recorded (install it from requirements.lock.txt)")
+    with tempfile.TemporaryDirectory(prefix="golden_") as tmp:
+        tmp = Path(tmp)
+        tree = tmp / "published"
+        if subprocess.run(["git", "worktree", "add", "--detach", str(tree), PUBLISHED_HEAD], cwd=ROOT).returncode:
+            raise SystemExit(f"refusing to redo: could not check out {PUBLISHED_HEAD[:7]} in a temporary worktree "
+                             "(a full clone is needed)")
+        try:
+            shutil.copytree(ROOT / "tests" / "golden", tree / "tests" / "golden", dirs_exist_ok=True)
+            print(f"recording the golden trace at {PUBLISHED_HEAD[:7]} and at this commit, on this machine ...",
+                  flush=True)
+            old = _record_golden(tree, tmp / "published.json")
+            new = _record_golden(ROOT, tmp / "current.json")
+        finally:
+            subprocess.run(["git", "worktree", "remove", "--force", str(tree)], cwd=ROOT)
+    return golden_differences(old, new)
 
 
 def _old_head(label: str, seeds, out_dir) -> str:
@@ -327,9 +373,11 @@ def _old_head(label: str, seeds, out_dir) -> str:
 def redo(label: str, seeds, out_dir, base_factory=None, git_checks=True, mu_file=MU_FILE, now=None) -> list[Path]:
     _check_label(label)
     _preflight(seeds, out_dir, git_checks, mu_file, now)
-    if not _golden_test_passes():
-        raise SystemExit("refusing to redo: tests/test_golden.py fails at this commit, so an existing "
-                         "arm would compute something different")
+    golden = _golden_check()
+    if golden:
+        raise SystemExit("refusing to redo: the golden trace at this commit differs from "
+                         f"{PUBLISHED_HEAD[:7]}'s on this machine, so an existing arm would compute "
+                         "something different:\n  " + "\n  ".join(golden))
     old = _old_head(label, seeds, out_dir)
     head = _current_head()
     if old == head:
