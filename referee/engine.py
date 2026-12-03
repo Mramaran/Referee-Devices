@@ -242,7 +242,8 @@ def device_propose(d: Device, b_global: torch.Tensor, train_idx: list[np.ndarray
                    cfg: RunConfig) -> torch.Tensor:
     """Device side of Propose: ``len(train_idx)`` local steps from ``b_global``."""
     batches = [collate(d.train, ix, d.pad_token_id) for ix in train_idx]
-    return train_proposal(d.model, b_global, batches, len(train_idx), cfg.lr, d.label_ids)
+    return train_proposal(d.model, b_global, batches, len(train_idx), cfg.lr, d.label_ids,
+                          mu=cfg.mu)
 
 
 MONITOR_DOMAIN = 0x6D6F6E  # "mon": spawn-key domain of the monitor-batch streams
