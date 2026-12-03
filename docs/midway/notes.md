@@ -124,3 +124,38 @@ is seen.
   data or hardware.
 - Not in this experiment: the zeroth-order baseline, FedProx-LoRA, FedMGDA+, the dropout sweep
   and the ablations (not built yet).
+
+## Main experiment result (seeds 0-9, finished 3 Dec)
+
+- Commit `8fb6017` on both machines; clean tree for all 50 runs. Seeds 0-4 on the teammate's
+  machine (RTX 4060 laptop, WSL), seeds 5-9 on this one (RTX 4060 laptop). Run times
+  1105-1401 s each; each half took about 8-9 h, run in parallel overnight.
+- Command for the summary: `python scripts/main_experiment.py --summarize-only` (output in
+  `docs/midway/main_summary.json`). The script accepted every run (same commit, same data
+  within each seed, same hardware within each seed).
+- Worst-device test loss over all 8 devices, mean of the last 3 rounds (lower is better):
+
+| Seed | B: superquantile_referee | Uniform | FedAvg | Trainers-only | A: superquantile |
+|---|---|---|---|---|---|
+| 0 | 0.513 | 0.449 | 0.489 | 0.485 | 0.460 |
+| 1 | 0.398 | 0.487 | 0.393 | 0.642 | 0.548 |
+| 2 | 0.394 | 0.413 | 0.352 | 0.424 | 0.440 |
+| 3 | 0.469 | 0.466 | 0.482 | 0.420 | 0.461 |
+| 4 | 0.437 | 0.716 | 0.469 | 0.521 | 0.851 |
+| 5 | 0.573 | 0.488 | 0.425 | 0.478 | 0.412 |
+| 6 | 0.481 | 0.457 | 0.503 | 0.445 | 0.613 |
+| 7 | 0.569 | 0.466 | 0.449 | 0.574 | 0.685 |
+| 8 | 0.433 | 0.708 | 0.411 | 0.740 | 0.629 |
+| 9 | 0.373 | 0.530 | 0.379 | 0.500 | 0.428 |
+| Mean | 0.464 | 0.518 | 0.435 | 0.523 | 0.553 |
+
+- B against each arm (wins of 10; mean reduction, 95% bootstrap interval):
+  - uniform: 5 of 10; +0.054 (-0.025 to +0.140)
+  - fedavg: 4 of 10; -0.029 (-0.067 to +0.003)
+  - trainers-only: 6 of 10; +0.059 (-0.014 to +0.141)
+  - superquantile (A): 7 of 10; +0.089 (+0.000 to +0.183)
+- Accuracy (mean over devices, last 3 rounds): B 89.23%, uniform 88.64%, fedavg 89.58%,
+  trainers-only 86.38%, A 87.90%. B minus fedavg: -0.36 points (within 1 point).
+- Claim: the Round 1 claim (at least 9 of 10 paired wins) is not met, as declared.
+- Soundness: in all 20 superquantile runs every round applied an update with weights
+  summing to 1 (no stall).
