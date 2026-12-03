@@ -102,13 +102,18 @@ def run_dir_of(cfg: RunConfig) -> Path:
 
 def cfg_dict(cfg) -> dict:
     """Config as plain JSON data without ``out_dir`` (where it ran is not part of the setting)."""
-    d = json.loads(json.dumps(dataclasses.asdict(cfg) if dataclasses.is_dataclass(cfg) else dict(cfg)))
+    d = json.loads(json.dumps(cfg.as_dict() if hasattr(cfg, "as_dict") else dataclasses.asdict(cfg) if dataclasses.is_dataclass(cfg) else dict(cfg)))
     d.pop("out_dir", None)
     return d
 
 
+# keys that older config.json files lack, compared as their default when absent
+ABSENT_DEFAULTS = {"mu": 0.0}
+
+
 def diff_keys(a: dict, b: dict) -> list[str]:
-    return sorted(k for k in set(a) | set(b) if a.get(k, "<absent>") != b.get(k, "<absent>"))
+    return sorted(k for k in set(a) | set(b)
+                  if a.get(k, ABSENT_DEFAULTS.get(k, "<absent>")) != b.get(k, ABSENT_DEFAULTS.get(k, "<absent>")))
 
 
 def resolve_out_dir(out_dir) -> Path:
