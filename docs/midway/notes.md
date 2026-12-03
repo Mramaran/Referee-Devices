@@ -159,3 +159,13 @@ is seen.
 - Claim: the Round 1 claim (at least 9 of 10 paired wins) is not met, as declared.
 - Soundness: in all 20 superquantile runs every round applied an update with weights
   summing to 1 (no stall).
+
+### Figures (`python scripts/plot_main.py`, in `docs/midway/figures/`)
+
+- `worst_loss_by_arm.png`: worst-device loss per seed and arm, mean with 95% bootstrap interval.
+- `paired_vs_B.png`: each arm minus B, paired by seed; above zero means B was lower.
+- `worst_loss_curve.png`: worst-device loss per round, mean over the 10 seeds.
+- `proposer_share_B.png`: B's mean weight on each trainer's proposal, all rounds and seeds:
+  device 0 (60% of the data) 0.82, devices 1-3 0.03, 0.04, 0.10. Under B the data-rich device
+  **does** dominate the mix, so the finals-checklist slide "the 60%-data node does not
+  dominate" is not supported by these runs; report it as a limit.
