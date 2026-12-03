@@ -340,18 +340,22 @@ def redo(label: str, seeds, out_dir, base_factory=None, git_checks=True, mu_file
 # --- summary (spec 6.7 "Refusals at summary", "Summary", "Canary result"; spec 7) ------------
 
 NOTES = (
-    "Nothing here is a claim. The Round 1 claim stays \"not met\".",
+    "Nothing is a claim.",
+    "The Round 1 claim stays \"not met\".",
     "The five intervals are descriptive and not corrected for multiple comparisons.",
-    "fedmgda is the simple version on trainer updates, not the oracle-gradient version.",
-    "fedprox's mu was picked on dev seeds only (200 and 201).",
+    "fedmgda is \"the simple version on trainer updates, not the oracle-gradient version\".",
+    "fedprox's mu was picked on dev seeds only.",
     "HO-FL and the server-held validation set remain not built.",
-    "sb64: the monitor batch is also 64, and training batches differ from B's run of the same seed. "
-    "Pairing by seed is kept because the data split, the model initialisation and the test sets are "
-    "identical per seed.",
-    "sb64: the agreement check between 4-bit and full-precision scores was run at score_batch 128 "
-    "(runs/agreement_sb128.log); there is no agreement record at 64 and sb64 is not gated on one, so "
-    "its result includes any extra disagreement of 4-bit scores at the smaller batch.",
+    "sb64, declared limits: the monitor batch is also 64; training batches differ from B's run of the "
+    "same seed. Pairing by seed is kept because the data split, the model initialisation and the test "
+    "sets are identical per seed.",
+    "sb64, declared limit: the agreement check between 4-bit and full-precision scores was run at "
+    "score_batch 128 (runs/agreement_sb128.log; the pilot then used 256). There is no agreement record "
+    "at 64, and sb64 is not gated on one. Its result therefore includes any extra disagreement of 4-bit "
+    "scores at the smaller batch; that is part of what the ablation measures, and it is stated with the "
+    "result.",
 )
+AUDITED_LABELS = ("vote_referee", "fedmgda")
 PUBLISHED_USED = (mx.B, "fedavg")
 
 
@@ -431,13 +435,10 @@ def _summary_problems(runs: dict) -> tuple[list[str], dict, list[str]]:
         prov = provs.get(tag)
         if prov is None:
             continue
+        if group == "published":          # head and dirty: _published_problems, over all 50
+            continue
         if prov.get("dirty"):
             problems.append(f"{tag}: run started with a dirty tree: {prov['dirty']!r}")
-        if group == "published" and prov.get("head") != PUBLISHED_HEAD:
-            problems.append(f"{tag}: published run is at commit {prov.get('head')!r}, not "
-                            f"{PUBLISHED_HEAD[:7]} ({PUBLISHED_HEAD})")
-        if group == "published":
-            continue
         ref = f"main/{mx.B}_s{s}"
         if ref in provs:
             for k in MACHINE_KEYS:
@@ -449,6 +450,9 @@ def _summary_problems(runs: dict) -> tuple[list[str], dict, list[str]]:
             if keys:
                 problems.append(f"{tag}: data.json differs from {ref} in {keys}")
 
+    for tag, (group, s, cfg) in runs.items():
+        if group in AUDITED_LABELS and tag not in failed and not (Path(cfg.out_dir) / cfg.name / "audit.jsonl").exists():
+            problems.append(f"{tag}: audit.jsonl missing (needed for the {group} soundness line)")
     for label in LABELS:
         heads = {provs[t].get("head") for t, (g, _, _) in runs.items() if g == label and t in provs}
         if len(heads) > 1:
@@ -459,6 +463,26 @@ def _summary_problems(runs: dict) -> tuple[list[str], dict, list[str]]:
             problems.append(f"the two canaries of seed {s} (one machine) are not at one commit: "
                             f"{sorted(map(str, heads))}")
     return problems, provs, failed
+
+
+def _published_problems(out_dir: Path) -> list[str]:
+    """Every published run (all five arms, seeds 0-9) must be at the published commit, from a clean tree."""
+    problems = []
+    for s in mx.SEEDS:
+        for arm in mx.ARMS:
+            tag = f"main/{arm}_s{s}"
+            p = out_dir / "main" / f"{arm}_s{s}" / "provenance.json"
+            if not p.exists():
+                problems.append(f"{tag}: provenance.json missing; published runs must all be at "
+                                f"{PUBLISHED_HEAD[:7]} ({PUBLISHED_HEAD})")
+                continue
+            prov = pilot.read_json(p, f"published run {tag} provenance.json")
+            if prov.get("head") != PUBLISHED_HEAD:
+                problems.append(f"{tag}: published run is at commit {prov.get('head')!r}, not "
+                                f"{PUBLISHED_HEAD[:7]} ({PUBLISHED_HEAD})")
+            if prov.get("dirty"):
+                problems.append(f"{tag}: published run started with a dirty tree: {prov['dirty']!r}")
+    return problems
 
 
 def _compare(ours, theirs) -> dict:
@@ -486,6 +510,7 @@ def summarize(out_dir, mu_file=MU_FILE) -> dict | None:
         print(f"missing or incomplete runs ({len(missing)}): " + ", ".join(missing))
         return None
     problems, provs, failed = _summary_problems(runs)
+    problems = _published_problems(out_dir) + problems
     if problems:
         print("REFUSING TO SUMMARIZE; problems found:")
         for p in problems:
@@ -529,12 +554,15 @@ def summarize(out_dir, mu_file=MU_FILE) -> dict | None:
         recs = _audit(d(f"vote_referee_s{s}"))
         forced.append(None if recs is None else sum(1 for r in recs if r.get("forced") is True))
         n_rounds += 0 if recs is None else len(recs)
-    ratios = []
+    ratios, ratio_excluded = [], 0
     for s in seeds:
         for r in _audit(d(f"fedmgda_s{s}")) or []:
             u, m = r.get("update_norm"), r.get("median_norm")
-            if isinstance(u, (int, float)) and isinstance(m, (int, float)) and m != 0 and math.isfinite(u / m):
+            ok = all(isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x) for x in (u, m))
+            if ok and m != 0 and math.isfinite(u / m):
                 ratios.append(u / m)
+            else:
+                ratio_excluded += 1
     void_dir = out_dir / "extra_void"
     voided = sorted(p.name for p in void_dir.iterdir() if p.is_dir()) if void_dir.exists() else []
     heads = {"published": PUBLISHED_HEAD,
@@ -546,8 +574,11 @@ def summarize(out_dir, mu_file=MU_FILE) -> dict | None:
     for i, s in enumerate(seeds):
         vals = [published[mx.B][i], published["fedavg"][i]] + [worst[l][i] for l in LABELS]
         print(f"{s:>5} " + " ".join(fmt(v, 22) for v in vals))
-    print(f"{'mean':>5} " + " ".join(fmt(float(np.mean([x for x in v if x is not None])) if any(
-        x is not None for x in v) else None, 22) for v in [published[mx.B], published["fedavg"], *worst.values()]))
+    mean_of = lambda v: float(np.mean([x for x in v if x is not None])) if any(x is not None for x in v) else None
+    n_of = lambda v: sum(x is not None for x in v)
+    col_vals = [published[mx.B], published["fedavg"], *worst.values()]
+    print(f"{'mean':>5} " + " ".join(fmt(mean_of(v), 22) for v in col_vals))
+    print(f"{'n':>5} " + " ".join(f"{n_of(v):>22}" for v in col_vals))
     ci = lambda c: "n/a" if c["ci_95"] is None else f"{c['ci_95'][0]:+.4f} to {c['ci_95'][1]:+.4f}"
     md = lambda c: "n/a" if c["mean_diff"] is None else f"{c['mean_diff']:+.4f}"
     for l in LABELS:
@@ -557,8 +588,8 @@ def summarize(out_dir, mu_file=MU_FILE) -> dict | None:
     print(f"fedprox lower than fedavg on {fp['wins']} of {fp['n']} seeds; mean (fedprox - fedavg) {md(fp)} "
           f"(95% bootstrap CI {ci(fp)})")
     print("mean accuracy, last 3 rounds: " + ", ".join(
-        f"{l} {100 * np.mean([a for a in acc[l] if a is not None]):.2f}%" if any(a is not None for a in acc[l])
-        else f"{l} n/a" for l in LABELS))
+        (f"{l} {100 * mean_of(acc[l]):.2f}%" if n_of(acc[l]) else f"{l} n/a") + f" (n={n_of(acc[l])})"
+        for l in LABELS))
     print("accuracy gap to fedavg: " + ", ".join(
         f"{l} {'n/a' if gap[l] is None else f'{gap[l]:+.2f}'} points (n={gap_n[l]})" for l in LABELS))
     for k, c in canary.items():
@@ -567,7 +598,9 @@ def summarize(out_dir, mu_file=MU_FILE) -> dict | None:
     total = sum(x for x in forced if x is not None)
     print(f"vote_referee forced rounds per seed {forced}; total {total} of {n_rounds}")
     ratio = float(np.mean(ratios)) if ratios else None
-    print(f"fedmgda mean update_norm / median_norm: {ratio}")
+    n_ratio_rounds = len(ratios) + ratio_excluded
+    print(f"fedmgda mean update_norm / median_norm: {ratio} over {len(ratios)} of {n_ratio_rounds} rounds "
+          f"({ratio_excluded} excluded: median_norm 0 or a non-finite norm)")
     print(f"failed runs: {failed or 'none'}; voided runs: {voided or 'none'}")
     print("commits: " + ", ".join(f"{k} {v}" for k, v in heads.items()))
     for n in NOTES:
@@ -575,9 +608,10 @@ def summarize(out_dir, mu_file=MU_FILE) -> dict | None:
 
     summary = {"seeds": seeds, "labels": list(LABELS), "worst": worst, "accuracy": acc,
                "published": published, "b_vs": b_vs, "fedprox_vs_fedavg": fp,
-               "accuracy_gap_vs_fedavg_points": gap, "canary": canary,
+               "accuracy_gap_vs_fedavg_points": gap, "accuracy_gap_n": gap_n, "canary": canary,
                "forced_rounds": {"per_seed": forced, "total": total, "rounds": n_rounds},
-               "fedmgda_norm_ratio": ratio, "failed_runs": failed, "voided_runs": voided, "heads": heads,
+               "fedmgda_norm_ratio": ratio, "fedmgda_norm_ratio_rounds": len(ratios),
+               "fedmgda_norm_ratio_excluded": ratio_excluded, "failed_runs": failed, "voided_runs": voided, "heads": heads,
                "chosen_mu": mu, "dev_grid": json.loads(Path(mu_file).read_text()), "notes": list(NOTES),
                "provenance": provs}
     path = out_dir / "extra" / "summary.json"

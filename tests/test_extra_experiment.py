@@ -535,3 +535,69 @@ def test_main_summarize_only(full, mu_file):
     with pytest.raises(SystemExit) as e:
         ex.main(["--summarize-only", "--out-dir", str(full)], git_checks=False, mu_file=mu_file)
     assert e.value.code == 1
+
+
+# --- Task 9 fix round 1 -----------------------------------------------------------------------
+
+@pytest.mark.parametrize("arm", [a for a in ex.mx.ARMS if a not in ("superquantile_referee", "fedavg")])
+def test_summary_refuses_any_published_arm_off_the_published_commit(full, mu_file, capsys, arm):
+    _edit_json(full / "main" / f"{arm}_s4" / "provenance.json", head="0123456789")
+    with pytest.raises(SystemExit) as e:
+        ex.summarize(full, mu_file)
+    out = capsys.readouterr().out
+    assert e.value.code == 1 and "8fb6017" in out and f"main/{arm}_s4" in out
+
+
+def test_summary_refuses_unused_published_run_dirty_or_without_provenance(full, mu_file, capsys):
+    _edit_json(full / "main" / "uniform_s2" / "provenance.json", dirty=" M referee/mix.py")
+    (full / "main" / "superquantile_s7" / "provenance.json").unlink()
+    with pytest.raises(SystemExit) as e:
+        ex.summarize(full, mu_file)
+    out = capsys.readouterr().out
+    assert e.value.code == 1 and "main/uniform_s2" in out and "dirty" in out
+    assert "main/superquantile_s7: provenance.json missing" in out and "8fb6017" in out
+
+
+@pytest.mark.parametrize("label", ["vote_referee", "fedmgda"])
+def test_summary_refuses_missing_audit(full, mu_file, capsys, label):
+    (full / "extra" / f"{label}_s6" / "audit.jsonl").unlink()
+    with pytest.raises(SystemExit) as e:
+        ex.summarize(full, mu_file)
+    assert e.value.code == 1 and f"{label}_s6: audit.jsonl missing" in capsys.readouterr().out
+
+
+def test_fedmgda_ratio_counts_rounds_and_excludes_bad_ones(full, mu_file, capsys):
+    p = full / "extra" / "fedmgda_s2" / "audit.jsonl"
+    rows = [json.loads(l) for l in p.read_text().splitlines()]
+    rows[0]["median_norm"] = 0.0
+    rows[1]["update_norm"] = float("nan")
+    p.write_text("\n".join(json.dumps(r) for r in rows))
+    s = ex.summarize(full, mu_file)
+    assert s["fedmgda_norm_ratio"] == pytest.approx(0.5)
+    assert s["fedmgda_norm_ratio_rounds"] == 298 and s["fedmgda_norm_ratio_excluded"] == 2
+    assert "over 298 of 300 rounds (2 excluded" in capsys.readouterr().out
+
+
+def test_counts_in_every_line_and_gap_n(full, mu_file, capsys):
+    p = full / "extra" / "fedmgda_s3" / "metrics.jsonl"
+    rows = [json.loads(l) for l in p.read_text().splitlines()]
+    rows[30]["test_loss"][0] = float("inf")
+    p.write_text("\n".join(json.dumps(r) for r in rows))
+    s = ex.summarize(full, mu_file)
+    assert s["accuracy_gap_n"] == {"sb64": 10, "vote_referee": 10, "fedmgda": 9, "fedprox": 10}
+    out = capsys.readouterr().out
+    acc_line = next(l for l in out.splitlines() if l.startswith("mean accuracy"))
+    assert "fedmgda 80.00% (n=9)" in acc_line and "sb64 80.00% (n=10)" in acc_line
+    n_line = next(l for l in out.splitlines() if l.split()[:1] == ["n"])
+    assert n_line.split()[1:] == ["10", "10", "10", "10", "9", "10"]
+
+
+def test_notes_use_the_spec_wording():
+    assert ex.NOTES[0] == "Nothing is a claim."
+    assert 'The Round 1 claim stays "not met".' in ex.NOTES
+    assert "fedprox's mu was picked on dev seeds only." in ex.NOTES
+    assert any("not corrected for multiple comparisons" in n for n in ex.NOTES)
+    assert any("the simple version on trainer updates, not the oracle-gradient version" in n for n in ex.NOTES)
+    assert any("HO-FL and the server-held validation set remain not built" in n for n in ex.NOTES)
+    assert any("the monitor batch is also 64" in n for n in ex.NOTES)
+    assert any("no agreement record at 64" in n for n in ex.NOTES)
