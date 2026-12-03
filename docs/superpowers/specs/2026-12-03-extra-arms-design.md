@@ -186,7 +186,8 @@ New arm name `fedprox`; new setting `RunConfig.mu` (float, default 0.0).
   existing tests write configs that include every field.)
 
 **Dev grid.** `mu ∈ {0.01, 0.1, 1.0}` on dev seeds 200 and 201, main settings otherwise:
-6 runs on this machine.
+6 runs on the teammate's machine. (Amended 3 Dec, before any run: moved from this machine to
+balance the run counts; dev seeds have no published runs, so no machine check applies.)
 
 **Picking rule, fixed here.** The `mu` with the lowest worst-device test loss (mean of the
 last 3 rounds) averaged over the two dev seeds. A tie goes to the smaller `mu`. The chosen
@@ -386,13 +387,13 @@ enumeration order of subsets, figure styling, console output.
 
 | Machine | Runs | Count | Estimate |
 |---|---|---|---|
-| This one (seeds 5-9) | FedProx dev grid, seeds 200-201 | 6 | 2.0 h |
-| This one | canary B and `fedavg`, seed 5 | 2 | 0.7 h |
+| This one (seeds 5-9) | canary B and `fedavg`, seed 5 | 2 | 0.7 h |
 | This one | 4 new arms × seeds 5-9 | 20 | 6.7 h |
-| **This one, total** | | **28** | **about 9.3 h** |
-| Teammate's (seeds 0-4) | canary B and `fedavg`, seed 0 | 2 | 0.8 to 1.1 h |
+| **This one, total** | | **22** | **about 7.3 h** |
+| Teammate's (seeds 0-4) | FedProx dev grid, seeds 200-201 | 6 | 2.4 to 3.3 h |
+| Teammate's | canary B and `fedavg`, seed 0 | 2 | 0.8 to 1.1 h |
 | Teammate's | 4 new arms × seeds 0-4 | 20 | 7.9 to 11.0 h |
-| **Teammate's, total** | | **22** | **about 8.7 to 12.1 h** |
+| **Teammate's, total** | | **28** | **about 11.1 to 15.4 h** |
 
 Estimates use 20 min per run here (main-experiment runs took 1105 to 1236 s) and 23.7 to
 33 min on the teammate's machine (pilot mean to main-experiment maximum). `sb64` may be
@@ -402,8 +403,9 @@ somewhat faster and is not discounted.
 
 1. Code and tests on `extra-arms`; full suite green. Declaration added to
    `docs/midway/notes.md` and committed before any main-seed run.
-2. `--dev-grid` on this machine (2 h). Commit `docs/midway/fedprox_mu.json`. This commit is
-   the run commit.
+2. `--dev-grid` on the teammate's machine (2.4 to 3.3 h). Its `runs/extra_dev/` is copied
+   here and `runs/extra_dev/summary.json` committed as `docs/midway/fedprox_mu.json`. This
+   commit is the run commit.
 3. Both machines check out the run commit and start `--seeds` on the night of 5 Dec.
 4. Copy `runs/extra/` from the teammate's machine here, run `--summarize-only`, then
    `plot_extra.py`.
