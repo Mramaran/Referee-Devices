@@ -14,6 +14,7 @@ class MixResult:
     objective: float       # full objective value at the returned (clipped) w, NaN when no LP was solved
     used_rows: np.ndarray  # int, row indices that entered the LP
     note: str
+    extra: dict | None = None  # arm-specific audit keys, written as-is to the audit record
 
 
 def _result(w, n_rows, note, objective=np.nan, used_rows=None, predicted=None) -> MixResult:
@@ -160,6 +161,55 @@ def solve_mix(excess: np.ndarray, gains: np.ndarray, se: np.ndarray, lam: float 
     objective = objective_at(w, c, e, lam, tail_frac)
     return _result(w, n_rows, "; ".join(notes), objective=objective, used_rows=used,
                    predicted=predicted)
+
+
+def vote_weights(gains: np.ndarray, se: np.ndarray, se_cut: float = 1.0,
+                 present: np.ndarray | None = None, owners=None) -> MixResult:
+    """Accept/reject-only referees (arm ``vote_referee``).
+
+    Row i votes yes on proposal k when ``gains[i,k] - se_cut * se[i,k] > 0``. The voters
+    for proposal k are the rows that are present, have an all-finite ``gains`` and ``se``
+    row, and are not proposal k's owner (``owners``: device row index per proposal, -1 for
+    none; ``None`` excludes no row). Proposal k is accepted when ``2 * yes_k > voters_k``.
+    Accepted proposals share the weight equally; with none accepted, the proposals with the
+    highest yes count share it (forced full step). ``predicted`` and ``objective`` are
+    placeholders; ``used_rows`` are the voting-eligible rows.
+    """
+    gains = np.asarray(gains, dtype=np.float64)
+    se = np.asarray(se, dtype=np.float64)
+    if gains.ndim != 2 or se.shape != gains.shape:
+        raise ValueError(f"gains and se must be equal N x K arrays, got {gains.shape} and {se.shape}")
+    n_rows, k = gains.shape
+    present = np.ones(n_rows, dtype=bool) if present is None else np.asarray(present, dtype=bool)
+    if present.shape != (n_rows,):
+        raise ValueError(f"present has shape {present.shape}, expected ({n_rows},)")
+    if owners is None:
+        owners = np.full(k, -1, dtype=np.int64)
+    else:
+        owners = np.asarray(owners, dtype=np.int64).reshape(-1)
+        if owners.shape[0] != k:
+            raise ValueError(f"owners has length {owners.shape[0]}, expected {k}")
+    if k == 0:
+        return _result(np.zeros(0), n_rows, "no proposals")
+
+    eligible = present & np.isfinite(gains).all(axis=1) & np.isfinite(se).all(axis=1)
+    used = np.flatnonzero(eligible)
+    rows = np.arange(n_rows)
+    yes = np.zeros(k, dtype=np.int64)
+    voters = np.zeros(k, dtype=np.int64)
+    for j, o in enumerate(owners):
+        vote = eligible & (rows != o)
+        voters[j] = int(vote.sum())
+        yes[j] = int((gains[vote, j] - se_cut * se[vote, j] > 0).sum())
+    accepted = 2 * yes > voters
+    forced = not accepted.any()
+    chosen = (yes == yes.max()) if forced else accepted
+    w = chosen / chosen.sum()
+    return MixResult(w=w.astype(np.float64), predicted=np.full(n_rows, np.nan),
+                     objective=float("nan"), used_rows=used,
+                     note="vote; none accepted; top-voted" if forced else "vote",
+                     extra={"votes_yes": yes.tolist(), "voters": voters.tolist(),
+                            "accepted": accepted.tolist(), "forced": bool(forced)})
 
 
 def superquantile_weights(losses, tail_frac: float = 0.25,

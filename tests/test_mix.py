@@ -1,6 +1,6 @@
 import numpy as np
 
-from referee.mix import solve_mix
+from referee.mix import solve_mix, vote_weights
 
 Z = lambda n, k: np.zeros((n, k))
 
@@ -170,3 +170,64 @@ def test_objective_is_evaluated_at_returned_w():
         g, se, e = rng.normal(size=(6, 3)), rng.random((6, 3)) * 0.1, rng.normal(size=6)
         r = solve_mix(e, g, se)
         assert np.isclose(r.objective, objective_at(r.w, g - se, e, 1.0, 0.25), atol=1e-12)
+
+
+# ---- vote_referee: vote_weights ----
+
+def table(yes_counts, n=8, owners=(0, 1, 2, 3)):
+    """gains (n x K): +1 in the first yes_counts[k] non-owner rows of column k, -1 elsewhere,
+    0 at the owner's entry; se zeros."""
+    k = len(yes_counts)
+    g = -np.ones((n, k))
+    for col, (yes, o) in enumerate(zip(yes_counts, owners)):
+        g[o, col] = 0.0
+        others = [i for i in range(n) if i != o]
+        for i in others[:yes]:
+            g[i, col] = 1.0
+    return g, np.zeros((n, k))
+
+def test_vote_examples():
+    r = vote_weights(*table([5, 2, 4, 1]), owners=[0, 1, 2, 3])
+    assert r.w.tolist() == [0.5, 0, 0.5, 0] and r.extra["forced"] is False
+    assert r.extra["votes_yes"] == [5, 2, 4, 1] and r.extra["voters"] == [7, 7, 7, 7]
+    r = vote_weights(*table([3, 2, 3, 1]), owners=[0, 1, 2, 3])
+    assert r.w.tolist() == [0.5, 0, 0.5, 0] and r.extra["forced"] is True
+    assert "none accepted" in r.note
+
+def test_vote_needs_strict_majority():
+    g, s = table([3, 4], n=7, owners=(0, 1))          # 6 voters each
+    r = vote_weights(g, s, owners=[0, 1])
+    assert r.extra["accepted"] == [False, True] and r.w.tolist() == [0, 1]
+
+def test_vote_uses_se_cut():
+    g = np.array([[0.0, 0.0], [0.5, 0.5], [0.5, 0.5]]); s = np.array([[0, 0], [0.4, 0.6], [0.4, 0.6]])
+    assert vote_weights(g, s, se_cut=1.0, owners=[0, -1]).extra["votes_yes"] == [2, 0]
+
+def test_vote_skips_owner_absent_and_non_finite_rows():
+    g, s = table([7, 7]); g[5, 0] = np.nan
+    present = np.ones(8, bool); present[6] = False
+    r = vote_weights(g, s, present=present, owners=[0, 1])
+    assert r.extra["voters"] == [5, 5]     # 8 rows - owner - absent row 6 - non-finite row 5
+    assert vote_weights(*table([7, 7]), owners=None).extra["voters"] == [8, 8]
+
+def test_vote_harm_sentinel_votes_no():
+    g, s = table([7, 7]); g[3, 0] = -1e3
+    assert vote_weights(g, s, owners=[0, 1]).extra["votes_yes"][0] == 6
+
+def test_vote_no_usable_rows_gives_even_weights():
+    g = np.full((4, 3), np.nan)
+    r = vote_weights(g, g.copy(), owners=[0, 1, 2])
+    assert np.allclose(r.w, 1 / 3) and r.extra["forced"] and r.extra["voters"] == [0, 0, 0]
+
+def test_vote_owner_is_device_index_not_proposal_index():
+    g, s = table([7, 7, 7], owners=(0, 2, 3))          # device 1's proposal was dropped
+    r = vote_weights(g, s, owners=[0, 2, 3])
+    assert r.extra["voters"] == [7, 7, 7] and np.allclose(r.w, 1 / 3)
+
+def test_vote_placeholders_and_no_proposals():
+    r = vote_weights(*table([5, 2, 4, 1]), owners=[0, 1, 2, 3])
+    assert np.isnan(r.predicted).all() and r.predicted.shape == (8,) and np.isnan(r.objective)
+    assert r.used_rows.tolist() == list(range(8)) and r.note == "vote"
+    assert r.extra["accepted"] == [True, False, True, False]
+    e = vote_weights(np.zeros((4, 0)), np.zeros((4, 0)))
+    assert e.w.size == 0 and e.note == "no proposals"

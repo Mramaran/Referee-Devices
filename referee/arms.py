@@ -5,7 +5,7 @@ import numpy as np
 import torch
 
 from referee.config import ARMS, RunConfig, full_step, rows_for_arm
-from referee.mix import MixResult, solve_mix, superquantile_weights
+from referee.mix import MixResult, solve_mix, superquantile_weights, vote_weights
 from referee.propose import rescale_to_median
 from referee.score import ScoreRow
 
@@ -33,6 +33,20 @@ def _referee_mix(rows: list[ScoreRow | None], excess: np.ndarray, k: int,
             present[i] = True
     return solve_mix(excess, gains, se, cfg.lam, cfg.tail_frac, cfg.se_cut, present, owners=owner,
                      full_step=full)
+
+
+def _score_table(rows: list[ScoreRow | None], k: int):
+    """``gains``, ``se`` (N x K, NaN for absent rows) and ``present`` from the score rows."""
+    n = len(rows)
+    gains = np.full((n, k), np.nan)
+    se = np.full((n, k), np.nan)
+    present = np.zeros(n, dtype=bool)
+    for i, row in enumerate(rows):
+        if row is not None:
+            gains[i] = np.asarray(row.gains, dtype=np.float64)
+            se[i] = np.asarray(row.se, dtype=np.float64)
+            present[i] = True
+    return gains, se, present
 
 
 def aggregate(arm: str, deltas: list[torch.Tensor], n_examples: list[int],
@@ -72,6 +86,10 @@ def aggregate(arm: str, deltas: list[torch.Tensor], n_examples: list[int],
             losses.append(np.nan if row is None else row.monitor_loss)
         w, note = superquantile_weights(losses, cfg.tail_frac, cfg.lam)
         result = _placeholder(w, len(rows), "superquantile" + ("; " + note if note else ""))
+    elif arm == "vote_referee":
+        mixed = rescale_to_median(deltas)
+        gains, se, present = _score_table(rows, k)
+        result = vote_weights(gains, se, cfg.se_cut, present, owners=owner)
     else:  # LP_ARMS: referee, referee_trainers_only, superquantile_referee
         mixed = rescale_to_median(deltas)
         sl = rows_for_arm(arm, n_trainers)

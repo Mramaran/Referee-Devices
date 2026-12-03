@@ -417,7 +417,8 @@ def server_mix(r: int, rows: list[ScoreRow | None], raw: list[torch.Tensor], own
     # 8. full N-row audit record
     audit.write(r, mix, excess, gains, se, loo,
                 proposer_norms=[float(x.norm()) for x in raw], present=present.tolist(),
-                owner=[int(i) for i in owner], own_weight=own_weight, monitor_loss=monitor)
+                owner=[int(i) for i in owner], own_weight=own_weight, monitor_loss=monitor,
+                **(mix.extra or {}))
     return b_new
 
 

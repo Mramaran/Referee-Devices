@@ -76,3 +76,12 @@ def test_placeholder_results_for_non_referee_arms():
         assert r.predicted.shape == (4,) and np.isnan(r.predicted).all()
     _, r = aggregate("fedavg", d, [60, 40], [None] * 4, np.zeros(4), 2, RunConfig(name="t", seed=0))
     assert r.w.dtype == np.float64 and np.allclose(r.w, [0.6, 0.4])
+
+
+def test_vote_referee_update_is_weighted_rescaled_deltas():
+    d = [torch.ones(3), 3 * torch.ones(3)]
+    rows = [ScoreRow(0, np.array([0.0, -1.0]), np.zeros(2)), ScoreRow(0, np.array([1.0, 0.0]), np.zeros(2)),
+            ScoreRow(0, np.array([1.0, -1.0]), np.zeros(2)), ScoreRow(0, np.array([1.0, -1.0]), np.zeros(2))]
+    upd, r = aggregate("vote_referee", d, [1, 1], rows, np.zeros(4), 2, RunConfig(name="t", seed=0, arm="vote_referee"), owner=[0, 1])
+    assert r.w.tolist() == [1.0, 0.0]
+    assert torch.allclose(upd, rescale_to_median(d)[0])

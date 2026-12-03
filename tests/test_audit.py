@@ -91,3 +91,34 @@ def test_recompute_trainers_only_slices(tmp_path):
 def test_recompute_rejects_other_arms():
     with pytest.raises(ValueError):
         recompute_w({}, RunConfig(name="t", seed=0, arm="fedavg"))
+
+
+OLD_ARM_KEYS = {"round", "w", "share", "no_update", "excess", "gains", "se", "predicted", "loo", "note",
+                "proposer_norms", "present", "objective", "used_rows", "owner", "own_weight",
+                "monitor_loss", "realised", "verify"}
+
+@pytest.mark.parametrize("arm", ["fedavg", "uniform", "referee", "referee_trainers_only",
+                                 "superquantile", "superquantile_referee"])
+def test_old_arms_audit_keys_unchanged(tmp_path, tiny_factory, arm):
+    from referee.engine import run
+    cfg = RunConfig(name=arm, seed=100, rounds=2, arm=arm, infer_quant="fp32", out_dir=str(tmp_path))
+    recs = read_audit(run(cfg, tiny_factory) / "audit.jsonl")
+    assert len(recs) == 2
+    for rec in recs:
+        assert set(rec) == OLD_ARM_KEYS
+
+def test_write_passes_extra_keys_and_replays_vote(tmp_path):
+    from referee.mix import vote_weights
+    cfg = RunConfig(name="t", seed=0, arm="vote_referee")
+    rng = np.random.default_rng(3)
+    g, s = rng.normal(size=(8, 4)), rng.random((8, 4)) * 0.1
+    g[5, 2] = np.nan
+    present = np.ones(8, bool); present[6] = False
+    owner = [0, 1, 2, 3]
+    m = vote_weights(g, s, cfg.se_cut, present, owner)
+    log = AuditLog(tmp_path / "a.jsonl")
+    log.write(1, m, np.zeros(8), g, s, np.zeros(8), [1.0] * 4, present=present.tolist(),
+              owner=owner, **m.extra)
+    rec = read_audit(tmp_path / "a.jsonl")[0]
+    assert rec["votes_yes"] == m.extra["votes_yes"] and rec["forced"] == m.extra["forced"]
+    assert np.allclose(recompute_w(rec, cfg), m.w)
