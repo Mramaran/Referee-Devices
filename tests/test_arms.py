@@ -113,3 +113,28 @@ def test_fedprox_aggregates_exactly_like_fedavg():
     a, ra = aggregate("fedavg", d, [60, 40], [None] * 4, np.zeros(4), 2, RunConfig(name="t", seed=0))
     b, rb = aggregate("fedprox", d, [60, 40], [None] * 4, np.zeros(4), 2, RunConfig(name="t", seed=0, arm="fedprox", mu=0.1))
     assert torch.equal(a, b) and np.array_equal(ra.w, rb.w) and rb.extra == {"mu": 0.1} and ra.extra is None
+
+
+def test_fedmgda_opposite_deltas_give_half_half_and_zero_update():
+    d = [torch.tensor([1.0, 2.0, 0]), torch.tensor([-1.0, -2.0, 0])]
+    upd, r = aggregate("fedmgda", d, [1, 1], [None] * 4, np.zeros(4), 2, RunConfig(name="t", seed=0, arm="fedmgda"))
+    assert np.allclose(r.w, [0.5, 0.5]) and torch.allclose(upd, torch.zeros(3), atol=1e-7)
+    assert r.extra["update_norm"] < 1e-6
+
+def test_fedmgda_single_proposal_is_the_delta():
+    d = [torch.tensor([3.0, 4.0])]
+    upd, r = aggregate("fedmgda", d, [1], [None] * 4, np.zeros(4), 2, RunConfig(name="t", seed=0, arm="fedmgda"))
+    assert r.w.tolist() == [1.0] and torch.equal(upd, rescale_to_median(d)[0])
+    assert np.isclose(r.extra["median_norm"], 5.0) and np.isclose(r.extra["update_norm"], 5.0)
+
+def test_fedmgda_zero_delta_gets_no_weight():
+    d = [torch.zeros(3), torch.tensor([1.0, 0, 0]), torch.tensor([0, 1.0, 0])]
+    upd, r = aggregate("fedmgda", d, [1] * 3, [None] * 4, np.zeros(4), 2, RunConfig(name="t", seed=0, arm="fedmgda"))
+    assert r.w[0] == 0.0 and np.allclose(r.w, [0, 0.5, 0.5])
+    assert torch.allclose(upd, torch.tensor([0.5, 0.5, 0]))
+
+def test_fedmgda_large_deltas_do_not_crash():
+    g = torch.Generator().manual_seed(1); d = [1e4 * torch.randn(20, generator=g) for _ in range(4)]
+    upd, r = aggregate("fedmgda", d, [1] * 4, [None] * 8, np.zeros(8), 4, RunConfig(name="t", seed=0, arm="fedmgda"))
+    assert np.all(r.w >= 0) and abs(r.w.sum() - 1) < 1e-12 and torch.isfinite(upd).all()
+

@@ -6,7 +6,7 @@ import torch
 
 from referee.config import ARMS, RunConfig, full_step, rows_for_arm
 from referee.mix import MixResult, min_norm_weights, solve_mix, superquantile_weights, vote_weights
-from referee.propose import rescale_to_median
+from referee.propose import median_norm, rescale_to_median
 from referee.score import ScoreRow
 
 __all__ = ["ARMS", "aggregate"]
@@ -109,7 +109,6 @@ def aggregate(arm: str, deltas: list[torch.Tensor], n_examples: list[int],
         if w_k != 0:
             update += float(w_k) * d.detach().to(torch.float32)
     if arm == "fedmgda":
-        nz = [float(d.norm()) for d in mixed if float(d.norm()) > 0]
         result.extra["update_norm"] = float(update.norm())
-        result.extra["median_norm"] = nz[0] if nz else 0.0
+        result.extra["median_norm"] = median_norm(deltas)
     return update, result

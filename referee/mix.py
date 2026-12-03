@@ -258,6 +258,7 @@ def min_norm_weights(gram) -> np.ndarray:
     live = [i for i in range(k) if g[i, i] > 0]
     if not live:
         return np.full(k, 1.0 / k)
+    g = g / g.diagonal().max()          # weights are scale-invariant; keeps lstsq and the tie threshold relative
     best_w, best_v = None, np.inf
     for size in range(1, len(live) + 1):
         for s in itertools.combinations(live, size):          # fixed order: by size, then lexicographic
@@ -273,5 +274,7 @@ def min_norm_weights(gram) -> np.ndarray:
             v = float(w @ g @ w)
             if v < best_v - 1e-15:
                 best_w, best_v = w, v
+    if best_w is None:
+        raise ValueError("min_norm_weights: no feasible support found (non-finite or invalid Gram matrix?)")
     return best_w
 

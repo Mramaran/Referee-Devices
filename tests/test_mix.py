@@ -265,3 +265,14 @@ def test_matches_brute_force(k, seed):
     assert np.all(w >= 0) and abs(w.sum() - 1) < 1e-12
     assert w @ g @ w <= best + 1e-9
     assert np.array_equal(w, min_norm_weights(g))
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2])
+def test_min_norm_weights_scale_invariant(seed):
+    v = np.random.default_rng(seed).normal(size=(4, 6)); g = v @ v.T
+    ref = min_norm_weights(g)
+    for scale in (1e-20, 1.0, 1e8, 1e12):
+        w = min_norm_weights(g * scale)
+        assert w is not None and np.all(w >= 0) and abs(w.sum() - 1) < 1e-12
+        assert np.allclose(w, ref, atol=1e-9)
+

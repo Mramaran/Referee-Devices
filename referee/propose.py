@@ -40,6 +40,14 @@ def train_proposal(model, b_global: torch.Tensor, batches: Iterable[dict], steps
     return delta
 
 
+def median_norm(deltas: list[torch.Tensor]) -> float:
+    """The target norm ``rescale_to_median`` scales non-zero deltas to; 0.0 if all are zero."""
+    nz = [n for n in (d.norm() for d in deltas) if n.item() > 0]
+    if not nz:
+        return 0.0
+    return float(torch.tensor(float(np.median([n.item() for n in nz])), dtype=nz[0].dtype))
+
+
 def rescale_to_median(deltas: list[torch.Tensor]) -> list[torch.Tensor]:
     """Scale each non-zero delta to the median norm of the non-zero deltas.
 
