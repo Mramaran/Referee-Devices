@@ -173,3 +173,61 @@ is seen.
   gives 0.25. So B leaves the data-rich device about as dominant as FedAvg does; it does not
   reduce its weight. The finals-checklist slide "the 60%-data node does not dominate" is not
   supported by these runs; report it as a limit.
+
+## Extra arms: declared before any run (3 Dec)
+
+Written and committed before any main seed (0-9) is run with the new arms. Nothing here
+changes after a result is seen. Design:
+`docs/superpowers/specs/2026-12-03-extra-arms-design.md`.
+
+- Script: `scripts/extra_experiment.py`. Seeds 0-9; seeds 0-4 on the teammate's machine and
+  5-9 on this one, as in the main experiment. All new runs on one commit.
+- New arms, 10 runs each, with the main experiment's settings (4 trainers + 4
+  inference-only, 30 rounds, lr 1e-4, score_batch 256, 4-bit referees, lam 1, tail_frac 0.25,
+  se_cut 1) unless stated:
+  - `sb64`: B (`superquantile_referee`) with score_batch 64. The monitor batch is then also
+    64, and training batches differ from B's run of the same seed; the data split, model
+    initialisation and test sets are the same per seed. The agreement check between 4-bit
+    and full-precision scores was run at score_batch 128, not at 64, so this result includes
+    any extra disagreement of 4-bit scores at the smaller batch.
+  - `vote_referee`: each referee votes yes on a proposal when gain - se_cut * se > 0. The
+    proposal's owner does not vote. A proposal is accepted with strictly more than half of
+    the votes cast. Equal weights over accepted proposals, on median-rescaled updates. If
+    none is accepted, the proposals with the most yes votes share the weight (a full step,
+    as B always takes).
+  - `fedmgda`: the minimum-norm convex combination of the four trainers' median-rescaled
+    updates, solved exactly, applied without rescaling (server step size 1, not tuned). This
+    is the simple version on trainer updates, not the "FedMGDA+ (oracle gradients)" baseline
+    named in Round 1: the inference-only devices' objectives do not enter the weights.
+  - `fedprox`: FedAvg with the term (mu/2) * ||B - B_global||^2 in local training.
+- FedProx's mu: tried at 0.01, 0.1 and 1.0 on dev seeds 200 and 201 only. The value with the
+  lowest worst-device test loss (mean of the last 3 rounds) averaged over the two dev seeds
+  is used; a tie goes to the smaller value. It is recorded in `docs/midway/fedprox_mu.json`
+  before any main-seed run and used whatever it looks like against `fedavg`. (0.001 was
+  dropped from the grid after a check on dev seed 200 showed it changes the local update by
+  under 0.5%.)
+- Measure, as before: worst-device test loss over all 8 devices, mean of the last 3 rounds;
+  paired by seed; a win is strictly lower.
+- Reported: B against each new arm (wins of 10, mean difference, 95% bootstrap interval),
+  with B's published values from commit `8fb6017`; `fedprox` against `fedavg` in the same
+  form; each new arm's accuracy and its gap to `fedavg` in points; the number of
+  `vote_referee` rounds where nothing was accepted; `fedmgda`'s update length relative to
+  the median proposal.
+- Comparing with the 50 published runs: B and `fedavg` are not rerun on all seeds. Instead
+  (1) a test checks that the six existing arms give exactly the same result on the new code
+  as at `8fb6017` on a small CPU model; (2) B and `fedavg` are rerun for one seed on each
+  machine (seed 0 there, seed 5 here) and the difference from the published runs is
+  reported; (3) the summary refuses new runs from more than one commit or a dirty tree, and
+  any seed whose new runs differ from its published runs in data, machine, GPU or library
+  versions. If a rerun is not identical, the comparisons are still made against the
+  published runs and the difference is reported as rerun noise.
+- If something goes wrong after main-seed results exist: an interrupted run is restarted on
+  the same commit. If a bug is found in a new arm after any of its main-seed runs finished,
+  it is fixed and all 10 runs of that arm (only) are redone at the new commit; the first
+  runs are kept, marked void, and the bug is recorded here. A run with a non-finite test
+  loss is reported as failed and not redone; that arm's comparisons use the remaining
+  seeds, with the count stated.
+- Claim: none. The Round 1 claim stays "not met". The intervals are descriptive and not
+  corrected for multiple comparisons.
+- Still not built: the zeroth-order baseline (HO-FL), the server-held validation set, the
+  dropout sweep, FedMGDA+ with oracle gradients.
