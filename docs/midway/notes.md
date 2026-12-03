@@ -231,3 +231,12 @@ changes after a result is seen. Design:
   corrected for multiple comparisons.
 - Still not built: the zeroth-order baseline (HO-FL), the server-held validation set, the
   dropout sweep, FedMGDA+ with oracle gradients.
+
+### Extra arms: how to run
+
+1. This machine: `HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1 .venv/bin/python scripts/extra_experiment.py --dev-grid 2>&1 | tee -a runs/extra_dev.log` (6 runs, about 2 h).
+2. `cp runs/extra_dev/summary.json docs/midway/fedprox_mu.json`, commit it, push. This commit is the run commit.
+3. Teammate's machine, on the run commit: `python scripts/extra_experiment.py --seeds 0,1,2,3,4 2>&1 | tee -a runs/extra_s0-4.log`
+4. This machine: `... scripts/extra_experiment.py --seeds 5,6,7,8,9 2>&1 | tee -a runs/extra_s5-9.log`
+5. Copy the teammate's `runs/extra/` here, then `--summarize-only`, `cp runs/extra/summary.json docs/midway/extra_summary.json`, `python scripts/plot_extra.py`.
+6. A bug in one arm after its runs finished: fix, commit, then `--redo-arm <label> --seeds ...` on each machine.
