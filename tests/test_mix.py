@@ -1,6 +1,9 @@
-import numpy as np
+import itertools
 
-from referee.mix import solve_mix, vote_weights
+import numpy as np
+import pytest
+
+from referee.mix import min_norm_weights, solve_mix, vote_weights
 
 Z = lambda n, k: np.zeros((n, k))
 
@@ -231,3 +234,34 @@ def test_vote_placeholders_and_no_proposals():
     assert r.extra["accepted"] == [True, False, True, False]
     e = vote_weights(np.zeros((4, 0)), np.zeros((4, 0)))
     assert e.w.size == 0 and e.note == "no proposals"
+
+
+def gram(*vs):
+    v = np.array(vs, dtype=float); return v @ v.T
+
+def test_opposite_and_orthogonal():
+    assert np.allclose(min_norm_weights(gram([1, 0], [-1, 0])), [0.5, 0.5])
+    assert np.allclose(min_norm_weights(gram([1, 0], [0, 1])), [0.5, 0.5])
+
+def test_boundary_solution_has_an_exact_zero():
+    w = min_norm_weights(gram([1, 0], [2, 0], [0, 1]))     # [2,0] never helps
+    assert w[1] == 0.0 and np.allclose(w, [0.5, 0, 0.5])
+
+def test_single_and_identical_proposals():
+    assert min_norm_weights(gram([3, 4])).tolist() == [1.0]
+    w = min_norm_weights(gram([1, 2], [1, 2], [1, 2]))     # singular Gram
+    assert np.all(w >= 0) and abs(w.sum() - 1) < 1e-12
+
+def test_zero_delta_gets_no_weight_unless_all_zero():
+    assert np.allclose(min_norm_weights(gram([0, 0], [1, 0], [0, 1])), [0, 0.5, 0.5])
+    assert np.allclose(min_norm_weights(gram([0, 0], [0, 0])), [0.5, 0.5])
+
+@pytest.mark.parametrize("k,seed", [(3, 0), (3, 1), (4, 2), (4, 3), (4, 4)])
+def test_matches_brute_force(k, seed):
+    v = np.random.default_rng(seed).normal(size=(k, 6)); g = v @ v.T
+    w = min_norm_weights(g)
+    grid = [np.array(c) / 40 for c in itertools.product(range(41), repeat=k) if sum(c) == 40]
+    best = min(float(x @ g @ x) for x in grid)
+    assert np.all(w >= 0) and abs(w.sum() - 1) < 1e-12
+    assert w @ g @ w <= best + 1e-9
+    assert np.array_equal(w, min_norm_weights(g))

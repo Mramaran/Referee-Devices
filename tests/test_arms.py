@@ -85,3 +85,24 @@ def test_vote_referee_update_is_weighted_rescaled_deltas():
     upd, r = aggregate("vote_referee", d, [1, 1], rows, np.zeros(4), 2, RunConfig(name="t", seed=0, arm="vote_referee"), owner=[0, 1])
     assert r.w.tolist() == [1.0, 0.0]
     assert torch.allclose(upd, rescale_to_median(d)[0])
+
+
+def test_fedmgda_update_uses_rescaled_deltas_and_is_not_renormalised():
+    d = [torch.tensor([1.0, 0, 0]), torch.tensor([0, 3.0, 0])]
+    cfg = RunConfig(name="t", seed=0, arm="fedmgda")
+    upd, r = aggregate("fedmgda", d, [1, 1], [None] * 4, np.zeros(4), 2, cfg, owner=[0, 1])
+    assert np.allclose(r.w, [0.5, 0.5]) and torch.allclose(upd, torch.tensor([1.0, 1.0, 0]))   # median norm 2
+    assert np.isclose(r.extra["median_norm"], 2.0) and np.isclose(r.extra["update_norm"], 2 ** 0.5)
+
+def test_fedmgda_never_longer_than_uniform_or_any_delta():
+    g = torch.Generator().manual_seed(0); d = [torch.randn(50, generator=g) for _ in range(4)]
+    cfg = RunConfig(name="t", seed=0, arm="fedmgda")
+    upd, r = aggregate("fedmgda", d, [1] * 4, [None] * 8, np.zeros(8), 4, cfg)
+    uni, _ = aggregate("uniform", d, [1] * 4, [None] * 8, np.zeros(8), 4, RunConfig(name="t", seed=0))
+    assert upd.norm() <= uni.norm() + 1e-6 and upd.norm() <= r.extra["median_norm"] + 1e-6
+
+def test_fedmgda_with_three_proposals():
+    d = [torch.eye(3)[i] for i in range(3)]
+    _, r = aggregate("fedmgda", d, [1] * 3, [None] * 8, np.zeros(8), 4, RunConfig(name="t", seed=0, arm="fedmgda"), owner=[0, 2, 3])
+    assert np.allclose(r.w, 1 / 3)
+

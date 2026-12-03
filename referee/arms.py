@@ -5,7 +5,7 @@ import numpy as np
 import torch
 
 from referee.config import ARMS, RunConfig, full_step, rows_for_arm
-from referee.mix import MixResult, solve_mix, superquantile_weights, vote_weights
+from referee.mix import MixResult, min_norm_weights, solve_mix, superquantile_weights, vote_weights
 from referee.propose import rescale_to_median
 from referee.score import ScoreRow
 
@@ -90,6 +90,12 @@ def aggregate(arm: str, deltas: list[torch.Tensor], n_examples: list[int],
         mixed = rescale_to_median(deltas)
         gains, se, present = _score_table(rows, k)
         result = vote_weights(gains, se, cfg.se_cut, present, owners=owner)
+    elif arm == "fedmgda":
+        mixed = rescale_to_median(deltas)
+        flat = np.stack([d.detach().reshape(-1).to(torch.float64).cpu().numpy() for d in mixed])
+        gram = flat @ flat.T
+        result = _placeholder(min_norm_weights(gram), len(rows), "fedmgda")
+        result.extra = {"gram": gram.tolist()}
     else:  # LP_ARMS: referee, referee_trainers_only, superquantile_referee
         mixed = rescale_to_median(deltas)
         sl = rows_for_arm(arm, n_trainers)
@@ -100,4 +106,8 @@ def aggregate(arm: str, deltas: list[torch.Tensor], n_examples: list[int],
     for w_k, d in zip(result.w, mixed):
         if w_k != 0:
             update += float(w_k) * d.detach().to(torch.float32)
+    if arm == "fedmgda":
+        nz = [float(d.norm()) for d in mixed if float(d.norm()) > 0]
+        result.extra["update_norm"] = float(update.norm())
+        result.extra["median_norm"] = nz[0] if nz else 0.0
     return update, result

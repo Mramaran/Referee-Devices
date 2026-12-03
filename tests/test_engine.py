@@ -284,3 +284,15 @@ def test_vote_referee_tiny_run(tmp_path, tiny_factory):
         assert abs(sum(rec["w"]) - 1) < 1e-12 and not rec["no_update"]
         assert {"votes_yes", "voters", "accepted", "forced"} <= set(rec)
         assert np.allclose(recompute_w(rec, cfg), rec["w"])
+
+
+def test_fedmgda_tiny_run(tmp_path, tiny_factory):
+    cfg = RunConfig(name="m", seed=100, rounds=3, arm="fedmgda", n_trainers=4, n_infer_only=4,
+                    lr=1e-2, infer_quant="fp32", out_dir=str(tmp_path))
+    d = run(cfg, tiny_factory)
+    assert all(np.isfinite(json.loads(l)["test_loss"]).all() for l in open(d / "metrics.jsonl"))
+    for rec in read_audit(d / "audit.jsonl"):
+        assert abs(sum(rec["w"]) - 1) < 1e-12 and not rec["no_update"]
+        assert {"gram", "update_norm", "median_norm"} <= set(rec)
+        assert np.allclose(recompute_w(rec, cfg), rec["w"])
+

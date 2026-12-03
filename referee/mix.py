@@ -1,6 +1,7 @@
 """The mixing program: choose proposal weights that protect the worst-off devices."""
 from __future__ import annotations
 
+import itertools
 from dataclasses import dataclass
 
 import numpy as np
@@ -244,3 +245,33 @@ def superquantile_weights(losses, tail_frac: float = 0.25,
         left -= take
     w = (tail + lam * even) / (1 + lam)
     return w / w.sum(), ""
+
+
+def min_norm_weights(gram) -> np.ndarray:
+    """``argmin_w w^T G w`` over ``w >= 0``, ``sum(w) = 1``, exact by enumerating supports.
+
+    Proposals with ``G[i, i] = 0`` (zero-length deltas) get weight 0; if all are zero the
+    weights are even. Ties go to the first support in order of size, then lexicographic.
+    """
+    g = np.asarray(gram, dtype=np.float64)
+    k = g.shape[0]
+    live = [i for i in range(k) if g[i, i] > 0]
+    if not live:
+        return np.full(k, 1.0 / k)
+    best_w, best_v = None, np.inf
+    for size in range(1, len(live) + 1):
+        for s in itertools.combinations(live, size):          # fixed order: by size, then lexicographic
+            m = len(s)
+            kkt = np.zeros((m + 1, m + 1))
+            kkt[:m, :m] = 2 * g[np.ix_(s, s)]
+            kkt[:m, m] = kkt[m, :m] = 1.0
+            sol = np.linalg.lstsq(kkt, np.r_[np.zeros(m), 1.0], rcond=None)[0][:m]
+            if (sol < -1e-12).any() or abs(sol.sum() - 1) > 1e-9:
+                continue
+            sol = np.clip(sol, 0.0, None); sol /= sol.sum()
+            w = np.zeros(k); w[list(s)] = sol
+            v = float(w @ g @ w)
+            if v < best_v - 1e-15:
+                best_w, best_v = w, v
+    return best_w
+
