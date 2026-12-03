@@ -601,3 +601,22 @@ def test_notes_use_the_spec_wording():
     assert any("HO-FL and the server-held validation set remain not built" in n for n in ex.NOTES)
     assert any("the monitor batch is also 64" in n for n in ex.NOTES)
     assert any("no agreement record at 64" in n for n in ex.NOTES)
+
+
+def test_redo_arm_refuses_clearly_without_pytest(tmp_path, monkeypatch, mu_file):
+    _published(tmp_path, [5])
+    seen = _recording(monkeypatch)
+    ex.run_seeds([5], tmp_path, git_checks=False, mu_file=mu_file, now=NOW)
+    _set_heads(tmp_path, "fedmgda", [5], "aaaaaaa1234")
+    monkeypatch.setattr(ex, "_current_head", lambda: "bbbbbbb5678")
+    monkeypatch.setattr(ex.pilot, "collect_provenance", lambda info: {**info, **NOW})
+    calls = _golden(monkeypatch, 1)
+    real_find_spec = ex.importlib.util.find_spec
+    monkeypatch.setattr(ex.importlib.util, "find_spec",
+                        lambda name, *a: None if name == "pytest" else real_find_spec(name, *a))
+    seen.clear()
+    with pytest.raises(SystemExit, match="pytest is not installed"):
+        ex.main(["--redo-arm", "fedmgda", "--seeds", "5", "--out-dir", str(tmp_path)],
+                git_checks=False, mu_file=mu_file)
+    assert calls == [] and seen == []
+    assert (tmp_path / "extra" / "fedmgda_s5").is_dir() and not (tmp_path / "extra_void").exists()

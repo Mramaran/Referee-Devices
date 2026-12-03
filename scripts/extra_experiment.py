@@ -300,6 +300,9 @@ def _current_head() -> str:
 
 
 def _golden_test_passes() -> bool:
+    if importlib.util.find_spec("pytest") is None:
+        raise SystemExit(f"refusing to redo: pytest is not installed for {sys.executable}, so "
+                         "tests/test_golden.py cannot be run (install it from requirements.lock.txt)")
     print("running tests/test_golden.py at this commit ...", flush=True)
     return subprocess.run([sys.executable, "-m", "pytest", "tests/test_golden.py", "-q"], cwd=ROOT).returncode == 0
 
