@@ -40,24 +40,31 @@ def run_dirs(runs: Path, arm: str) -> list[Path]:
 
 
 def device0_share(run_dirs) -> float:
-    """Mean over every audited round of every run of device 0's ``own_weight``."""
-    vals = []
+    """Mean over every audited round of every run of device 0's ``own_weight``.
+    Refuses unless every run contributes at least one value."""
+    vals, bad = [], []
     for d in run_dirs:
         f = Path(d) / "audit.jsonl"
-        if not f.exists():
-            continue
-        for line in f.read_text().splitlines():
-            rec = json.loads(line) if line.strip() else {}
-            if "own_weight" in rec:
-                vals.append(float(rec["own_weight"][0]))
-    if not vals:
-        raise SystemExit(f"no own_weight records under {[str(d) for d in run_dirs][:2]}...")
+        n = 0
+        if f.exists():
+            for line in f.read_text().splitlines():
+                rec = json.loads(line) if line.strip() else {}
+                if "own_weight" in rec:
+                    vals.append(float(rec["own_weight"][0]))
+                    n += 1
+        if n == 0:
+            bad.append(str(d))
+    if bad:
+        raise SystemExit("refusing: no own_weight records (missing or empty audit.jsonl) in: " + ", ".join(bad))
     return float(np.mean(vals))
 
 
 def load_worst(runs: Path) -> dict:
     s = json.loads((Path(runs) / "extra" / "summary.json").read_text())
-    worst = {B: s["published"][B], "fedavg": s["published"]["fedavg"], **s["worst"]}
+    try:
+        worst = {B: s["published"][B], "fedavg": s["published"]["fedavg"], **{l: s["worst"][l] for l in LABELS}}
+    except KeyError as e:
+        raise SystemExit(f"refusing: summary.json lacks {e}") from None
     return {a: np.array([x for x in worst[a] if x is not None], dtype=float) for a in ARMS}
 
 
@@ -66,7 +73,8 @@ def fig_worst(worst, out):
     for i, a in enumerate(ARMS):
         if worst[a].size:
             pm._dots_with_ci(ax, i, worst[a], COLOR[a], 20 + i)
-    ax.set_xticks(range(len(ARMS)), [LABEL[a] for a in ARMS], color=INK)
+    ticks = [LABEL[a] + (f"\n(n={worst[a].size})" if worst[a].size != len(SEEDS) else "") for a in ARMS]
+    ax.set_xticks(range(len(ARMS)), ticks, color=INK)
     ax.set_xlim(-0.5, len(ARMS) - 0.2)
     ax.set_ylabel("Worst-device test loss (lower is better)", color=INK_2)
     ax.set_title("Worst-device test loss, seeds 0-9: dots = seeds, bar = mean with 95% interval",

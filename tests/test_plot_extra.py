@@ -49,5 +49,29 @@ def test_writes_both_figures(tmp_path):
 
 def test_failed_run_is_skipped(tmp_path):
     _fake(tmp_path, null_at=3)
+    w = pe.load_worst(tmp_path)
+    assert w["fedmgda"].size == 9 and 0.5 + 0.02 + 0.06 not in [round(x, 10) for x in w["fedmgda"]]
+    assert w["sb64"].size == 10
     paths = pe.main(["--runs", str(tmp_path), "--out", str(tmp_path / "fig")])
     assert len(paths) == 2 and all(p.stat().st_size > 1000 for p in paths)
+
+
+def test_device0_share_refuses_missing_or_empty_audit(tmp_path):
+    for s in range(3):
+        _audit(tmp_path / f"arm_s{s}")
+    (tmp_path / "arm_s1" / "audit.jsonl").unlink()
+    with pytest.raises(SystemExit, match="arm_s1"):
+        pe.device0_share([tmp_path / f"arm_s{s}" for s in range(3)])
+    (tmp_path / "arm_s1" / "audit.jsonl").write_text(json.dumps({"round": 1}))
+    with pytest.raises(SystemExit, match="arm_s1"):
+        pe.device0_share([tmp_path / f"arm_s{s}" for s in range(3)])
+
+
+def test_load_worst_refuses_missing_label(tmp_path):
+    _fake(tmp_path)
+    f = tmp_path / "extra" / "summary.json"
+    s = json.loads(f.read_text())
+    del s["worst"]["fedprox"]
+    f.write_text(json.dumps(s))
+    with pytest.raises(SystemExit, match="fedprox"):
+        pe.load_worst(tmp_path)
