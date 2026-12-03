@@ -178,10 +178,12 @@ New arm name `fedprox`; new setting `RunConfig.mu` (float, default 0.0).
   `mu ≤ 0` or non-finite `mu`.
 - `engine.device_propose` passes `cfg.mu`. The Flower client calls `device_propose`, so it
   would get the term with no edit; its config keeps `mu = 0`.
-- **`mu` is not written to `config.json` when it is 0** (and not included in
-  `pilot.cfg_dict`), so old arms' configs are identical to what `8fb6017` wrote and
+- **`mu` is not written to `config.json` when it is 0**, and `pilot.diff_keys` treats an
+  absent `mu` as 0, so old arms' configs are identical to what `8fb6017` wrote and
   `main_experiment.py --summarize-only` still accepts the published runs. An old config
-  without `mu` loads with `mu = 0`. (Builder's call, see §9.)
+  without `mu` loads with `mu = 0`. (Builder's call, see §9. Amended 3 Dec while planning:
+  the comparison is made tolerant in `diff_keys` rather than in `cfg_dict`, because the
+  existing tests write configs that include every field.)
 
 **Dev grid.** `mu ∈ {0.01, 0.1, 1.0}` on dev seeds 200 and 201, main settings otherwise:
 6 runs on this machine.
@@ -201,7 +203,7 @@ or has a non-finite loss, no `mu` is chosen and the script stops.
 | `referee/propose.py` | `train_proposal(..., mu=0.0)` |
 | `referee/engine.py` | `device_propose` passes `cfg.mu`; `server_mix` passes `mix.extra` to the audit record |
 | `referee/audit.py` | `recompute_w` handles `vote_referee` and `fedmgda` |
-| `scripts/pilot.py` | `cfg_dict` omits `mu` when 0 |
+| `scripts/pilot.py` | `diff_keys` treats an absent `mu` as 0 |
 | `scripts/extra_experiment.py` | new (§6.7) |
 | `scripts/plot_extra.py` | new (§6.9) |
 | `referee/flower_app/*`, `scripts/main_experiment.py`, `scripts/plot_main.py` | not edited |
@@ -370,7 +372,7 @@ Written before the code they cover.
 
 Calls made in this document without asking the team leader, open to change:
 
-- `mu` omitted from `config.json` and `cfg_dict` when 0 (§6.4).
+- `mu` omitted from `config.json` when 0, and an absent `mu` compared as 0 (§6.4).
 - Zero-length deltas in `fedmgda` (§6.3).
 - The golden fixture's tolerance rule on a different torch version or platform (§6.8).
 - `sb64` runs without an agreement record at score_batch 64, with the limit declared (§6.1).
