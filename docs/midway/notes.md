@@ -129,7 +129,8 @@ is seen.
 
 - Commit `8fb6017` on both machines; clean tree for all 50 runs. Seeds 0-4 on the teammate's
   machine (RTX 4060 laptop, WSL), seeds 5-9 on this one (RTX 4060 laptop). Run times
-  1105-1401 s each; each half took about 8-9 h, run in parallel overnight.
+  1105-2003 s each (seeds 5-9 here: 1105-1236 s; seeds 0-4 on the teammate's machine: up to
+  2003 s); each half took about 8-9 h, run in parallel overnight.
 - Command for the summary: `python scripts/main_experiment.py --summarize-only` (output in
   `docs/midway/main_summary.json`). The script accepted every run (same commit, same data
   within each seed, same hardware within each seed).
@@ -166,6 +167,9 @@ is seen.
 - `paired_vs_B.png`: each arm minus B, paired by seed; above zero means B was lower.
 - `worst_loss_curve.png`: worst-device loss per round, mean over the 10 seeds.
 - `proposer_share_B.png`: B's mean weight on each trainer's proposal, all rounds and seeds:
-  device 0 (60% of the data) 0.82, devices 1-3 0.03, 0.04, 0.10. Under B the data-rich device
-  **does** dominate the mix, so the finals-checklist slide "the 60%-data node does not
-  dominate" is not supported by these runs; report it as a limit.
+  device 0 (60% of the data) 0.82, devices 1-3 0.03, 0.04, 0.10. Per seed, device 0's share
+  under B is 0.97, 0.97, 1.00, 0.83, 0.99, 0.62, 0.97, 0.76, 0.26, 0.87 (seeds 0-9). For
+  comparison, FedAvg (weights by example count) gives device 0 0.795 on average and uniform
+  gives 0.25. So B leaves the data-rich device about as dominant as FedAvg does; it does not
+  reduce its weight. The finals-checklist slide "the 60%-data node does not dominate" is not
+  supported by these runs; report it as a limit.
