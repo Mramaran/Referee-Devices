@@ -48,7 +48,8 @@ failed, so nothing here is a claim: every number is reported as it comes out.
 ## 3. Constraints
 
 - Two RTX 4060 laptops (8 GB). Seeds 0-4 were run on the teammate's machine (host `NIRMAL`),
-  seeds 5-9 on this one. Each seed stays on its original machine.
+  seeds 5-9 on this one. Each seed stays on its original machine. (Amended 4 Dec: seeds 5-9's
+  new runs also run on the teammate's machine; see `docs/midway/notes.md`.)
 - A run takes about 20 min here and up to 33 min on the teammate's machine.
 - Fixed settings, as in the main experiment: 4 trainers + 4 inference-only, 30 rounds,
   lr 1e-4, score_batch 256, 4-bit referees, lam 1, tail_frac 0.25, se_cut 1.

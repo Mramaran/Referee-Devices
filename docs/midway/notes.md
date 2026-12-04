@@ -231,12 +231,22 @@ changes after a result is seen. Design:
   corrected for multiple comparisons.
 - Still not built: the zeroth-order baseline (HO-FL), the server-held validation set, the
   dropout sweep, FedMGDA+ with oracle gradients.
+- Amended 4 Dec, after seeds 0-4 finished on the teammate's machine and before any extra-arm
+  result was summarised or compared: this machine was not available, so seeds 5-9 also run
+  on the teammate's machine (NIRMAL, RTX 4060 Laptop, same library versions). For seeds 5-9
+  only, the new runs' hostname may differ from their published runs'; the GPU model and
+  library versions must still match, and the summary lists these seeds. The seed-5 canary
+  therefore measures the rerun noise across the two laptops, and is reported beside the
+  results. The change needed one code commit after the run commit (`scripts/extra_experiment.py`
+  only); an arm's runs may span the run commit and that commit because `referee/` is
+  identical at both, which the summary checks (git tree hash). No setting, arm or comparison
+  changed.
 
 ### Extra arms: how to run
 
 1. Teammate's machine, on `extra-arms`: `HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1 .venv/bin/python scripts/extra_experiment.py --dev-grid 2>&1 | tee -a runs/extra_dev.log` (6 runs, about 2.4-3.3 h). Send `runs/extra_dev/` and the log to this machine.
 2. This machine: copy the teammate's `runs/extra_dev/` to `runs/extra_dev/`, then `cp runs/extra_dev/summary.json docs/midway/fedprox_mu.json`, commit it, push. This commit is the run commit.
 3. Teammate's machine, on the run commit: `HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1 .venv/bin/python scripts/extra_experiment.py --seeds 0,1,2,3,4 2>&1 | tee -a runs/extra_s0-4.log`
-4. This machine, on the run commit: `HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1 .venv/bin/python scripts/extra_experiment.py --seeds 5,6,7,8,9 2>&1 | tee -a runs/extra_s5-9.log`
+4. Teammate's machine (amended 4 Dec), on the commit that allows it: copy this machine's `runs/main/<arm>_s<seed>/` for seeds 5-9 (25 folders) into its `runs/main/`, then `HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1 .venv/bin/python scripts/extra_experiment.py --seeds 5,6,7,8,9 2>&1 | tee -a runs/extra_s5-9.log`
 5. Copy the teammate's `runs/extra/` here (and their `runs/extra_void/`, if a redo moved any runs there), then `--summarize-only`, `cp runs/extra/summary.json docs/midway/extra_summary.json`, `python scripts/plot_extra.py`.
 6. A bug in one arm after its runs finished: fix, commit, then `--redo-arm <label> --seeds ...` on each machine.

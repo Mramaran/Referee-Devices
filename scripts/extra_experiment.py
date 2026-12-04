@@ -58,6 +58,13 @@ GUARDED_PATHS = ("referee", ":(exclude)referee/flower_app", "scripts/extra_exper
                  "scripts/main_experiment.py", "scripts/pilot.py", "pyproject.toml",
                  "requirements.lock.txt", "docs/midway/fedprox_mu.json")
 MACHINE_KEYS = ("hostname",) + tuple(pilot.HARDWARE_KEYS)
+# Amended 4 Dec (docs/midway/notes.md): seeds 5-9's new runs may come from another host than their
+# published runs; the GPU model and library versions must still match, and the summary lists them.
+OTHER_HOST_SEEDS = (5, 6, 7, 8, 9)
+
+
+def _machine_keys(seed: int) -> tuple[str, ...]:
+    return tuple(k for k in MACHINE_KEYS if not (k == "hostname" and seed in OTHER_HOST_SEEDS))
 MU_RULE = ("The `mu` with the lowest worst-device test loss (mean of the last 3 rounds) averaged over "
            "the two dev seeds. A tie goes to the smaller `mu`. The chosen value is used on seeds 0-9 "
            "whatever it looks like against `fedavg`. If a dev run is missing or has a non-finite loss, "
@@ -220,7 +227,7 @@ def machine_problems(seed: int, out_dir, now: dict) -> list[str]:
             problems.append(f"seed {seed}: published run main/{tag} has no provenance.json")
             continue
         prov = pilot.read_json(pp, f"published run main/{tag} provenance.json")
-        for k in MACHINE_KEYS:
+        for k in _machine_keys(seed):
             if prov.get(k) != now.get(k):
                 problems.append(f"seed {seed}: main/{tag} ran with {k}={prov.get(k)!r}, "
                                 f"this machine has {k}={now.get(k)!r}")
@@ -492,7 +499,7 @@ def _summary_problems(runs: dict) -> tuple[list[str], dict, list[str]]:
             problems.append(f"{tag}: run started with a dirty tree: {prov['dirty']!r}")
         ref = f"main/{mx.B}_s{s}"
         if ref in provs:
-            for k in MACHINE_KEYS:
+            for k in _machine_keys(s):
                 if prov.get(k) != provs[ref].get(k):
                     problems.append(f"{tag}: {k}={prov.get(k)!r} differs from {ref} ({provs[ref].get(k)!r})")
         if tag in datas and ref in datas:
@@ -506,14 +513,23 @@ def _summary_problems(runs: dict) -> tuple[list[str], dict, list[str]]:
             problems.append(f"{tag}: audit.jsonl missing (needed for the {group} soundness line)")
     for label in LABELS:
         heads = {provs[t].get("head") for t, (g, _, _) in runs.items() if g == label and t in provs}
-        if len(heads) > 1:
-            problems.append(f"the 10 {label} runs are not all at one commit: {sorted(map(str, heads))}")
+        trees = {_referee_tree(str(h)) for h in heads} if len(heads) > 1 else set()
+        if None in trees or len(trees) > 1:
+            problems.append(f"the 10 {label} runs are not all at one commit, and referee/ is not identical "
+                            f"at their commits: {sorted(map(str, heads))}")
     for s in CANARY_SEEDS:
         heads = {provs[t].get("head") for t, (g, s2, _) in runs.items() if g == "canary" and s2 == s and t in provs}
         if len(heads) > 1:
             problems.append(f"the two canaries of seed {s} (one machine) are not at one commit: "
                             f"{sorted(map(str, heads))}")
     return problems, provs, failed
+
+
+def _referee_tree(head: str) -> str | None:
+    """Git tree hash of ``referee/`` at ``head`` (None if unknown): equal hashes mean identical arm code."""
+    r = subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"{head}:referee"], cwd=ROOT,
+                       capture_output=True, text=True)
+    return r.stdout.strip() or None if r.returncode == 0 else None
 
 
 def _published_problems(out_dir: Path) -> list[str]:
@@ -616,8 +632,12 @@ def summarize(out_dir, mu_file=MU_FILE) -> dict | None:
                 ratio_excluded += 1
     void_dir = out_dir / "extra_void"
     voided = sorted(p.name for p in void_dir.iterdir() if p.is_dir()) if void_dir.exists() else []
-    heads = {"published": PUBLISHED_HEAD,
-             **{l: provs[f"{l}_s{seeds[0]}"].get("head") for l in LABELS}, "canary": canary_heads}
+    def _label_heads(l):
+        hs = sorted({str(provs[f"{l}_s{s}"].get("head")) for s in seeds})
+        return hs[0] if len(hs) == 1 else hs
+    heads = {"published": PUBLISHED_HEAD, **{l: _label_heads(l) for l in LABELS}, "canary": canary_heads}
+    other_host = sorted({s for t, (g, s, _) in runs.items() if g != "published" and t in provs
+                         and provs[t].get("hostname") != provs.get(f"main/{mx.B}_s{s}", {}).get("hostname")})
 
     fmt = lambda v, w=14: f"{'failed':>{w}}" if v is None else f"{v:>{w}.4f}"
     cols = [mx.B, "fedavg", *LABELS]
@@ -663,6 +683,7 @@ def summarize(out_dir, mu_file=MU_FILE) -> dict | None:
                "forced_rounds": {"per_seed": forced, "total": total, "rounds": n_rounds},
                "fedmgda_norm_ratio": ratio, "fedmgda_norm_ratio_rounds": len(ratios),
                "fedmgda_norm_ratio_excluded": ratio_excluded, "failed_runs": failed, "voided_runs": voided, "heads": heads,
+               "other_host_seeds": other_host,
                "chosen_mu": mu, "dev_grid": json.loads(Path(mu_file).read_text()), "notes": list(NOTES),
                "provenance": provs}
     path = out_dir / "extra" / "summary.json"

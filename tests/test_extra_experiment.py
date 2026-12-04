@@ -469,7 +469,7 @@ def _break(out, how):
     elif how == "data":
         _data_json(out / "extra" / "vote_referee_s6", split="other")
     elif how == "hostname":
-        _edit_json(out / "extra" / "fedprox_s8" / "provenance.json", hostname="NIRMAL")
+        _edit_json(out / "extra" / "fedprox_s3" / "provenance.json", hostname="NIRMAL")   # seed 8 may move since 4 Dec
     elif how == "missing_loss":
         p = out / "extra" / "sb64_s1" / "metrics.jsonl"
         rows = [json.loads(l) for l in p.read_text().splitlines()]
@@ -661,3 +661,72 @@ def test_golden_check_removes_the_worktree_when_recording_fails(monkeypatch):
     with pytest.raises(SystemExit, match="record"):
         ex._golden_check()
     assert calls[-1][:3] == ["git", "worktree", "remove"]
+
+
+# --- 4 Dec amendment: seeds 5-9 may run on another host ---------------------------------------
+
+def test_other_host_seeds_are_5_to_9():
+    assert ex.OTHER_HOST_SEEDS == (5, 6, 7, 8, 9)
+
+
+def test_machine_check_ignores_hostname_only_for_other_host_seeds(tmp_path):
+    _published(tmp_path, [3, 5], hostname="MrRobot")
+    assert ex.machine_problems(5, tmp_path, {**NOW, "hostname": "NIRMAL"}) == []
+    assert any("hostname" in m for m in ex.machine_problems(3, tmp_path, {**NOW, "hostname": "NIRMAL"}))
+    assert any("gpu" in m for m in ex.machine_problems(5, tmp_path, {**NOW, "hostname": "NIRMAL", "gpu": "3050"}))
+    assert any("torch" in m for m in ex.machine_problems(5, tmp_path, {**NOW, "hostname": "NIRMAL", "torch": "9.9"}))
+
+
+def test_nirmal_can_run_seeds_5_to_9_with_the_published_runs_copied(tmp_path, monkeypatch, mu_file):
+    _published(tmp_path, [5, 6, 7, 8, 9], hostname="MrRobot")
+    monkeypatch.setattr("referee.engine.run", fake_run)
+    ex.run_seeds([5, 6, 7, 8, 9], tmp_path, git_checks=False, mu_file=mu_file, now={**NOW, "hostname": "NIRMAL"})
+    assert len(list((tmp_path / "extra").iterdir())) == 22
+
+
+def test_summary_accepts_other_host_for_seeds_5_to_9_and_reports_them(full, mu_file):
+    for s in ex.OTHER_HOST_SEEDS:
+        for label in ex.LABELS:
+            _edit_json(full / "extra" / f"{label}_s{s}" / "provenance.json", hostname="NIRMAL")
+    for arm in ex.CANARY_ARMS:
+        _edit_json(full / "extra" / f"canary_{arm}_s5" / "provenance.json", hostname="NIRMAL")
+    s = ex.summarize(full, mu_file)
+    assert s["other_host_seeds"] == [5, 6, 7, 8, 9]
+
+
+def test_summary_still_refuses_other_host_on_seeds_0_to_4(full, mu_file, capsys):
+    _edit_json(full / "extra" / "fedprox_s3" / "provenance.json", hostname="NIRMAL")
+    with pytest.raises(SystemExit):
+        ex.summarize(full, mu_file)
+    assert "hostname" in capsys.readouterr().out
+
+
+def test_summary_still_refuses_other_gpu_on_seeds_5_to_9(full, mu_file, capsys):
+    _edit_json(full / "extra" / "fedprox_s7" / "provenance.json", hostname="NIRMAL", gpu="3050")
+    with pytest.raises(SystemExit):
+        ex.summarize(full, mu_file)
+    assert "gpu" in capsys.readouterr().out
+
+
+def test_a_label_may_span_two_commits_with_identical_referee_code(full, mu_file, monkeypatch):
+    for label in ex.LABELS:
+        _set_heads(full, label, ex.OTHER_HOST_SEEDS, "new2")
+    for arm in ex.CANARY_ARMS:
+        _edit_json(full / "extra" / f"canary_{arm}_s5" / "provenance.json", head="new2")
+    monkeypatch.setattr(ex, "_referee_tree", lambda head: "same-tree")
+    s = ex.summarize(full, mu_file)
+    assert s["heads"]["fedmgda"] == ["new1", "new2"] and s["heads"]["canary"] == {"s0": "new1", "s5": "new2"}
+
+
+def test_a_label_on_two_commits_with_different_referee_code_is_refused(full, mu_file, monkeypatch, capsys):
+    _set_heads(full, "fedmgda", [7], "new2")
+    monkeypatch.setattr(ex, "_referee_tree", lambda head: {"new1": "t1", "new2": "t2"}[head])
+    with pytest.raises(SystemExit):
+        ex.summarize(full, mu_file)
+    assert "one commit" in capsys.readouterr().out
+
+
+def test_referee_tree_of_real_commits():
+    assert ex._referee_tree("60abd9f15a3599eaaefa9117144d4de11074d36b") == ex._referee_tree("HEAD")
+    assert ex._referee_tree("60abd9f15a3599eaaefa9117144d4de11074d36b") != ex._referee_tree(ex.PUBLISHED_HEAD)
+    assert ex._referee_tree("not-a-commit") is None
