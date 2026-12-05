@@ -1,6 +1,7 @@
 """The mixing program: choose proposal weights that protect the worst-off devices."""
 from __future__ import annotations
 
+import itertools
 from dataclasses import dataclass
 
 import numpy as np
@@ -14,6 +15,7 @@ class MixResult:
     objective: float       # full objective value at the returned (clipped) w, NaN when no LP was solved
     used_rows: np.ndarray  # int, row indices that entered the LP
     note: str
+    extra: dict | None = None  # arm-specific audit keys, written as-is to the audit record
 
 
 def _result(w, n_rows, note, objective=np.nan, used_rows=None, predicted=None) -> MixResult:
@@ -162,6 +164,55 @@ def solve_mix(excess: np.ndarray, gains: np.ndarray, se: np.ndarray, lam: float 
                    predicted=predicted)
 
 
+def vote_weights(gains: np.ndarray, se: np.ndarray, se_cut: float = 1.0,
+                 present: np.ndarray | None = None, owners=None) -> MixResult:
+    """Accept/reject-only referees (arm ``vote_referee``).
+
+    Row i votes yes on proposal k when ``gains[i,k] - se_cut * se[i,k] > 0``. The voters
+    for proposal k are the rows that are present, have an all-finite ``gains`` and ``se``
+    row, and are not proposal k's owner (``owners``: device row index per proposal, -1 for
+    none; ``None`` excludes no row). Proposal k is accepted when ``2 * yes_k > voters_k``.
+    Accepted proposals share the weight equally; with none accepted, the proposals with the
+    highest yes count share it (forced full step). ``predicted`` and ``objective`` are
+    placeholders; ``used_rows`` are the voting-eligible rows.
+    """
+    gains = np.asarray(gains, dtype=np.float64)
+    se = np.asarray(se, dtype=np.float64)
+    if gains.ndim != 2 or se.shape != gains.shape:
+        raise ValueError(f"gains and se must be equal N x K arrays, got {gains.shape} and {se.shape}")
+    n_rows, k = gains.shape
+    present = np.ones(n_rows, dtype=bool) if present is None else np.asarray(present, dtype=bool)
+    if present.shape != (n_rows,):
+        raise ValueError(f"present has shape {present.shape}, expected ({n_rows},)")
+    if owners is None:
+        owners = np.full(k, -1, dtype=np.int64)
+    else:
+        owners = np.asarray(owners, dtype=np.int64).reshape(-1)
+        if owners.shape[0] != k:
+            raise ValueError(f"owners has length {owners.shape[0]}, expected {k}")
+    if k == 0:
+        return _result(np.zeros(0), n_rows, "no proposals")
+
+    eligible = present & np.isfinite(gains).all(axis=1) & np.isfinite(se).all(axis=1)
+    used = np.flatnonzero(eligible)
+    rows = np.arange(n_rows)
+    yes = np.zeros(k, dtype=np.int64)
+    voters = np.zeros(k, dtype=np.int64)
+    for j, o in enumerate(owners):
+        vote = eligible & (rows != o)
+        voters[j] = int(vote.sum())
+        yes[j] = int((gains[vote, j] - se_cut * se[vote, j] > 0).sum())
+    accepted = 2 * yes > voters
+    forced = not accepted.any()
+    chosen = (yes == yes.max()) if forced else accepted
+    w = chosen / chosen.sum()
+    return MixResult(w=w.astype(np.float64), predicted=np.full(n_rows, np.nan),
+                     objective=float("nan"), used_rows=used,
+                     note="vote; none accepted; top-voted" if forced else "vote",
+                     extra={"votes_yes": yes.tolist(), "voters": voters.tolist(),
+                            "accepted": accepted.tolist(), "forced": bool(forced)})
+
+
 def superquantile_weights(losses, tail_frac: float = 0.25,
                           lam: float = 1.0) -> tuple[np.ndarray, str]:
     """Superquantile weights over K proposals from each proposer's own loss.
@@ -194,3 +245,36 @@ def superquantile_weights(losses, tail_frac: float = 0.25,
         left -= take
     w = (tail + lam * even) / (1 + lam)
     return w / w.sum(), ""
+
+
+def min_norm_weights(gram) -> np.ndarray:
+    """``argmin_w w^T G w`` over ``w >= 0``, ``sum(w) = 1``, exact by enumerating supports.
+
+    Proposals with ``G[i, i] = 0`` (zero-length deltas) get weight 0; if all are zero the
+    weights are even. Ties go to the first support in order of size, then lexicographic.
+    """
+    g = np.asarray(gram, dtype=np.float64)
+    k = g.shape[0]
+    live = [i for i in range(k) if g[i, i] > 0]
+    if not live:
+        return np.full(k, 1.0 / k)
+    g = g / g.diagonal().max()          # weights are scale-invariant; keeps lstsq and the tie threshold relative
+    best_w, best_v = None, np.inf
+    for size in range(1, len(live) + 1):
+        for s in itertools.combinations(live, size):          # fixed order: by size, then lexicographic
+            m = len(s)
+            kkt = np.zeros((m + 1, m + 1))
+            kkt[:m, :m] = 2 * g[np.ix_(s, s)]
+            kkt[:m, m] = kkt[m, :m] = 1.0
+            sol = np.linalg.lstsq(kkt, np.r_[np.zeros(m), 1.0], rcond=None)[0][:m]
+            if (sol < -1e-12).any() or abs(sol.sum() - 1) > 1e-9:
+                continue
+            sol = np.clip(sol, 0.0, None); sol /= sol.sum()
+            w = np.zeros(k); w[list(s)] = sol
+            v = float(w @ g @ w)
+            if v < best_v - 1e-15:
+                best_w, best_v = w, v
+    if best_w is None:
+        raise ValueError("min_norm_weights: no feasible support found (non-finite or invalid Gram matrix?)")
+    return best_w
+

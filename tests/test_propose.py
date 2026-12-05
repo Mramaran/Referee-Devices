@@ -80,3 +80,26 @@ def test_restores_b_on_exception(tiny_model, make_batch, label_ids):
         train_proposal(tiny_model, b0, batches(), steps=5, lr=1e-2, label_ids=label_ids)
     assert torch.equal(get_b(tiny_model), b0)
     assert all(p.grad is None for p in tiny_model.parameters())
+
+
+def test_mu_zero_is_bit_identical(tiny_model, make_batch, label_ids):
+    b0 = get_b(tiny_model)
+    batches = [make_batch(8, s) for s in range(5)]
+    a = train_proposal(tiny_model, b0, batches, 5, 1e-2, label_ids)
+    b = train_proposal(tiny_model, b0, batches, 5, 1e-2, label_ids, mu=0.0)
+    assert torch.equal(a, b)
+
+
+def test_mu_shortens_the_delta(tiny_model, make_batch, label_ids):
+    b0 = get_b(tiny_model)
+    batches = [make_batch(8, s) for s in range(5)]
+    norm = lambda mu: train_proposal(tiny_model, b0, batches, 5, 1e-2, label_ids, mu=mu).norm().item()
+    assert norm(10.0) < norm(1.0) < norm(0.0)
+    assert norm(10.0) < 0.5 * norm(0.0)
+
+
+def test_mu_leaves_model_at_b_global_without_grads(tiny_model, make_batch, label_ids):
+    b0 = get_b(tiny_model)
+    train_proposal(tiny_model, b0, [make_batch(8, 0)], 1, 1e-2, label_ids, mu=1.0)
+    assert torch.equal(get_b(tiny_model), b0)
+    assert all(p.grad is None for p in tiny_model.parameters())

@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 
 from referee.config import LP_ARMS, full_step, rows_for_arm
-from referee.mix import MixResult, solve_mix, superquantile_weights
+from referee.mix import MixResult, min_norm_weights, solve_mix, superquantile_weights, vote_weights
 
 
 def leave_one_out(excess, gains, se, cfg, present=None, owners=None) -> np.ndarray:
@@ -102,13 +102,23 @@ def read_audit(path) -> list[dict]:
 
 def recompute_w(record: dict, cfg) -> np.ndarray:
     """Recompute ``w`` from an audit record: the linear program for ``LP_ARMS``, the
-    superquantile weights from each proposer's ``monitor_loss`` for ``superquantile``."""
+    superquantile weights from each proposer's ``monitor_loss`` for ``superquantile``, the
+    vote from the logged ``gains``, ``se``, ``present`` and ``owner`` for ``vote_referee``,
+    the min-norm weights from the logged ``gram`` for ``fedmgda``."""
     if cfg.arm == "superquantile":
         monitor = [np.nan if x is None else float(x) for x in record["monitor_loss"]]
         owner = record.get("owner")
         owners = range(len(record["w"])) if owner is None else owner
         losses = [monitor[o] if 0 <= o < len(monitor) else np.nan for o in owners]
         return superquantile_weights(losses, cfg.tail_frac, cfg.lam)[0]
+    if cfg.arm == "vote_referee":
+        # JSON null (non-finite on write) reads back as NaN
+        gains = np.array(record["gains"], dtype=float)
+        se = np.array(record["se"], dtype=float)
+        present = np.asarray(record.get("present", [True] * gains.shape[0]), dtype=bool)
+        return vote_weights(gains, se, cfg.se_cut, present, record.get("owner")).w
+    if cfg.arm == "fedmgda":
+        return min_norm_weights(record["gram"])
     if cfg.arm not in LP_ARMS:
         raise ValueError(f"cannot replay arm {cfg.arm!r}")
     excess = np.asarray(record["excess"], dtype=float)

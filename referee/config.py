@@ -2,11 +2,12 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import math
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
 ARMS = ("fedavg", "uniform", "referee", "referee_trainers_only", "superquantile",
-        "superquantile_referee")
+        "superquantile_referee", "vote_referee", "fedmgda", "fedprox")
 # arms whose weights come from the referee linear program (``mix.solve_mix``)
 LP_ARMS = ("referee", "referee_trainers_only", "superquantile_referee")
 QUANTS = ("fp32", "8bit", "4bit")
@@ -45,6 +46,7 @@ class RunConfig:
     max_train: int = 20000
     max_test: int = 4000
     out_dir: str = "runs"
+    mu: float = 0.0  # FedProx proximal weight; only for arm "fedprox"
 
     def __post_init__(self):
         if self.arm not in ARMS:
@@ -55,6 +57,11 @@ class RunConfig:
             raise ValueError(f"n_trainers must be >= 1, got {self.n_trainers}")
         if self.n_infer_only < 0:
             raise ValueError(f"n_infer_only must be >= 0, got {self.n_infer_only}")
+        if self.arm == "fedprox":
+            if not (math.isfinite(self.mu) and self.mu > 0):
+                raise ValueError(f"mu must be finite and > 0 for arm 'fedprox', got {self.mu!r}")
+        elif self.mu != 0:
+            raise ValueError(f"mu must be 0 unless arm is 'fedprox', got mu={self.mu!r} with arm {self.arm!r}")
         if self.local_steps is not None:
             self.local_steps = [int(x) for x in self.local_steps]
             if len(self.local_steps) != self.n_trainers:
@@ -65,8 +72,15 @@ class RunConfig:
     def n_devices(self) -> int:
         return self.n_trainers + self.n_infer_only
 
+    def as_dict(self) -> dict:
+        """All fields; ``mu`` is left out when 0 so configs of the older arms stay byte-identical."""
+        d = asdict(self)
+        if d["mu"] == 0:
+            del d["mu"]
+        return d
+
     def to_json(self, path) -> None:
-        Path(path).write_text(json.dumps(asdict(self), indent=2))
+        Path(path).write_text(json.dumps(self.as_dict(), indent=2))
 
     @classmethod
     def from_dict(cls, d: dict) -> "RunConfig":

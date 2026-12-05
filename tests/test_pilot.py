@@ -608,3 +608,10 @@ def test_stall_next_step_says_8bit_when_agreement_never_passed():
     msg = stall.next_step(0.2, 64, sizes, tail, agreement_min=None, agreement_failed=True)
     assert "agreement check never passed for 4bit: set infer_quant='8bit'" in msg
     assert "none recorded" not in msg
+
+
+def test_diff_keys_treats_absent_mu_as_zero():
+    assert pilot.diff_keys({"lr": 1}, {"lr": 1, "mu": 0.0}) == []
+    assert pilot.diff_keys({"lr": 1, "mu": 0.0}, {"lr": 1}) == []
+    assert pilot.diff_keys({"lr": 1}, {"lr": 1, "mu": 0.1}) == ["mu"]
+    assert pilot.diff_keys({"lr": 1}, {"lr": 2}) == ["lr"]

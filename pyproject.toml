@@ -61,6 +61,7 @@ infer-quant = "4bit"
 max-train = 20000
 max-test = 4000
 out-dir = "runs"
+mu = 0.0
 timeout = 600.0
 wait-for-nodes = 600.0
 allow-reserved-seed = false
