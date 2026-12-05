@@ -250,3 +250,73 @@ changes after a result is seen. Design:
 4. Teammate's machine (amended 4 Dec), on the commit that allows it: copy this machine's `runs/main/<arm>_s<seed>/` for seeds 5-9 (25 folders) into its `runs/main/`, then `HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1 .venv/bin/python scripts/extra_experiment.py --seeds 5,6,7,8,9 2>&1 | tee -a runs/extra_s5-9.log`
 5. Copy the teammate's `runs/extra/` here (and their `runs/extra_void/`, if a redo moved any runs there), then `--summarize-only`, `cp runs/extra/summary.json docs/midway/extra_summary.json`, `python scripts/plot_extra.py`.
 6. A bug in one arm after its runs finished: fix, commit, then `--redo-arm <label> --seeds ...` on each machine.
+
+## Extra arms result (seeds 0-9, finished 5 Dec)
+
+- All 50 runs on the teammate's machine (NIRMAL, RTX 4060 laptop, WSL): the dev grid at
+  `6639558`, seeds 0-4 at the run commit `60abd9f`, seeds 5-9 at `7a67f89` (the 4 Dec
+  amendment; `referee/` identical to `60abd9f`). Clean tree for every run. Run times 762-1835 s;
+  seeds 0-4 took 7.6 h, seeds 5-9 7.8 h.
+- FedProx `mu` from the dev grid (seeds 200-201, mean worst-device loss): 0.01 → 0.4488,
+  0.1 → 0.4535, 1.0 → 0.4498. Chosen: 0.01 (`docs/midway/fedprox_mu.json`).
+- Command for the summary: `python scripts/extra_experiment.py --summarize-only` (output in
+  `docs/midway/extra_summary.json`), run on both machines with identical output. It accepted
+  every run (published runs at `8fb6017`; each arm's commits with identical `referee/`; data,
+  GPU and library versions as the published B run of each seed; hostname differs for seeds
+  5-9 only, as amended). No failed or voided runs.
+- Worst-device test loss over all 8 devices, mean of the last 3 rounds (lower is better).
+  B and FedAvg are the published values:
+
+| Seed | B: superquantile_referee | FedAvg | sb64 | Vote referee | FedMGDA | FedProx |
+|---|---|---|---|---|---|---|
+| 0 | 0.513 | 0.489 | 0.506 | 0.543 | 0.547 | 0.487 |
+| 1 | 0.398 | 0.393 | 0.416 | 0.407 | 0.498 | 0.398 |
+| 2 | 0.394 | 0.352 | 0.347 | 0.389 | 0.443 | 0.354 |
+| 3 | 0.469 | 0.482 | 0.438 | 0.500 | 0.438 | 0.478 |
+| 4 | 0.437 | 0.469 | 0.439 | 0.570 | 0.615 | 0.475 |
+| 5 | 0.573 | 0.425 | 0.461 | 0.529 | 0.541 | 0.429 |
+| 6 | 0.481 | 0.503 | 0.383 | 0.442 | 0.459 | 0.499 |
+| 7 | 0.569 | 0.449 | 0.513 | 0.580 | 0.483 | 0.469 |
+| 8 | 0.433 | 0.411 | 0.745 | 0.700 | 0.719 | 0.419 |
+| 9 | 0.373 | 0.379 | 0.405 | 0.435 | 0.524 | 0.378 |
+| Mean | 0.464 | 0.435 | 0.465 | 0.509 | 0.527 | 0.439 |
+
+- B against each new arm (B lower on how many of 10; mean of arm minus B, 95% bootstrap
+  interval):
+  - sb64: 4 of 10; +0.001 (-0.056 to +0.080)
+  - vote_referee: 7 of 10; +0.045 (-0.002 to +0.105)
+  - fedmgda: 6 of 10; +0.063 (-0.002 to +0.132)
+  - fedprox: 4 of 10; -0.025 (-0.062 to +0.004)
+- FedProx against FedAvg: FedProx lower on 4 of 10; mean of FedProx minus FedAvg +0.004
+  (-0.000 to +0.008). With `mu` 0.01 FedProx behaves almost exactly like FedAvg.
+- Accuracy (mean over devices, last 3 rounds): sb64 89.31%, vote_referee 88.91%, fedmgda
+  88.48%, fedprox 89.54% (FedAvg 89.58%). Gap to FedAvg: -0.27, -0.68, -1.10, -0.04 points.
+- Claim: none. The Round 1 claim stays "not met". The five intervals are descriptive and not
+  corrected for multiple comparisons.
+- Soundness:
+  - Canary (published run rerun on the new code): seed 0, B and FedAvg, both identical in
+    every round and device. Seed 5, rerun on the teammate's laptop against this laptop's
+    published run: FedAvg identical; B not identical, largest per-device difference 0.044,
+    worst-device measure 0.028 lower on the rerun. So rerunning B on the other laptop moves
+    its worst-device loss by about as much as the fedprox-B difference. The comparisons
+    above use the published B for every seed, as declared; for seeds 5-9 they mix the two
+    laptops, and this is their rerun noise. FedAvg's weights do not depend on the scores;
+    B's do.
+  - vote_referee: no proposal had a majority in 173 of 300 rounds (per seed 19, 18, 17, 16,
+    16, 17, 18, 17, 19, 16), so most of its steps were the forced top-voted step.
+  - fedmgda: update length 0.48 of the median proposal's on average (all 300 rounds).
+- Limits, as declared: `fedmgda` is "the simple version on trainer updates, not the
+  oracle-gradient version"; `fedprox`'s `mu` was picked on dev seeds only; `sb64` also uses a
+  monitor batch of 64, its training batches differ from B's run of the same seed, and there
+  is no 4-bit agreement record at score_batch 64. HO-FL and the server-held validation set
+  remain not built.
+
+### Figures (`python scripts/plot_extra.py`, in `docs/midway/figures/`)
+
+- `extra_worst_loss_by_arm.png`: worst-device loss per seed for B, FedAvg and the four new
+  arms, mean with 95% bootstrap interval. Seed 8 is the outlier for sb64 (0.745),
+  vote_referee (0.700) and fedmgda (0.719); B's seed 8 is 0.433.
+- `extra_device0_share.png`: mean weight on device 0's proposal (60% of the data), all
+  rounds and seeds: B 0.82, FedAvg 0.80, sb64 0.83, vote_referee 0.79, fedprox 0.80,
+  fedmgda 0.17. FedMGDA is the only arm that does not let the data-rich device dominate; it
+  is also the arm with the highest worst-device loss.
