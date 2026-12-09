@@ -1,0 +1,380 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Referee Devices · live</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --panel: #ffffff; --ink: #15181d; --muted: #5d6673; --line: #dfe3e8;
+    --trainer: #2f5bd3; --referee: #8a4fd1; --good: #11806a; --bad: #c4421a; --warn: #b7791f;
+    --good-bg: #d8f0e9; --bad-bg: #fbe1d7;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+         color: var(--ink); background: var(--bg); }
+  header { display: flex; flex-wrap: wrap; gap: 12px 20px; align-items: center;
+           padding: 14px 24px; background: var(--panel); border-bottom: 1px solid var(--line); }
+  h1 { font-size: 20px; margin: 0 12px 0 0; letter-spacing: -0.01em; }
+  h2 { font-size: 15px; margin: 0 0 4px; }
+  .sub { color: var(--muted); font-size: 13px; margin: 0 0 12px; }
+  label { font-size: 13px; color: var(--muted); display: flex; gap: 6px; align-items: center; }
+  select, button { font: inherit; font-size: 14px; padding: 5px 10px; border: 1px solid var(--line);
+                   border-radius: 6px; background: #fff; color: var(--ink); }
+  button { cursor: pointer; }
+  button.on { background: var(--ink); color: #fff; border-color: var(--ink); }
+  .pill { font-size: 13px; font-weight: 600; padding: 3px 10px; border-radius: 99px; }
+  .pill.running { background: #fff3d6; color: #7a5200; }
+  .pill.finished { background: var(--good-bg); color: #0a5a4a; }
+  .pill.starting { background: #e8ebef; color: var(--muted); }
+  .spacer { flex: 1; }
+  nav button { border-radius: 0; margin-left: -1px; }
+  nav button:first-child { border-radius: 6px 0 0 6px; }
+  nav button:last-child { border-radius: 0 6px 6px 0; }
+  main { padding: 18px 24px 40px; max-width: 1500px; margin: 0 auto; }
+  .steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 16px; }
+  .step { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; }
+  .step b { display: block; font-size: 14px; }
+  .step span { color: var(--muted); font-size: 13px; }
+  .roundbar { display: flex; gap: 14px; align-items: center; background: var(--panel);
+              border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; margin-bottom: 16px; }
+  .roundbar input[type=range] { flex: 1; }
+  .roundlabel { font-size: 22px; font-weight: 700; min-width: 170px; font-variant-numeric: tabular-nums; }
+  .grid { display: grid; grid-template-columns: 1.15fr 1fr; gap: 16px; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
+  .devices { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+  .dev { border: 1px solid var(--line); border-radius: 9px; padding: 9px 11px; position: relative;
+         border-top: 4px solid var(--trainer); transition: background .3s; }
+  .dev.referee { border-top-color: var(--referee); }
+  .dev.worst { background: var(--bad-bg); border-color: var(--bad); }
+  .dev .role { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; }
+  .dev.trainer .role { color: var(--trainer); } .dev.referee .role { color: var(--referee); }
+  .dev .acc { font-size: 26px; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.1; }
+  .dev .meta { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .dev .tag { display: inline-block; margin-top: 3px; font-size: 11px; font-weight: 700; color: #fff;
+              background: var(--bad); border-radius: 4px; padding: 1px 6px; }
+  .up { color: var(--good); } .down { color: var(--bad); }
+  table.scores { border-collapse: separate; border-spacing: 3px; width: 100%; font-variant-numeric: tabular-nums; }
+  table.scores th { font-size: 12px; color: var(--muted); font-weight: 600; text-align: center; padding: 2px; }
+  table.scores th.rowh { text-align: left; white-space: nowrap; }
+  table.scores td { text-align: center; font-size: 13px; padding: 6px 2px; border-radius: 5px; }
+  td.own { color: #9aa3ae; background: #f0f2f5; font-style: italic; }
+  tr.wrow td { background: none; padding: 4px 2px 0; }
+  .wbar { height: 22px; background: #edf0f3; border-radius: 4px; overflow: hidden; position: relative; }
+  .wbar i { display: block; height: 100%; background: var(--ink); transition: width .4s; }
+  .wbar span { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+               font-size: 12px; font-weight: 700; color: #fff; mix-blend-mode: difference; }
+  .legend { display: flex; gap: 14px; font-size: 12px; color: var(--muted); margin-top: 8px; flex-wrap: wrap; }
+  .sw { display: inline-block; width: 12px; height: 12px; border-radius: 3px; vertical-align: -2px; margin-right: 4px; }
+  .note { margin-top: 8px; font-size: 13px; color: var(--warn); }
+  .charts { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 16px; }
+  svg text { font: 11px system-ui, sans-serif; fill: var(--muted); }
+  .empty { color: var(--muted); padding: 30px; text-align: center; }
+  .figs { display: grid; grid-template-columns: repeat(auto-fill, minmax(560px, 1fr)); gap: 16px; }
+  .figs figure { margin: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px; }
+  .figs img { width: 100%; height: auto; display: block; }
+  .figs figcaption { font-size: 13px; color: var(--muted); margin-top: 6px; }
+  .err { background: var(--bad-bg); color: #7a2a10; padding: 8px 12px; border-radius: 8px; margin-bottom: 12px; display: none; }
+  @media (max-width: 1100px) { .grid, .charts, .steps { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Referee Devices</h1>
+  <nav><button id="tabLive" class="on">Live run</button><button id="tabResults">10-seed results</button></nav>
+  <label>Run <select id="runSel"></select></label>
+  <label>Compare with <select id="cmpSel"><option value="">none</option></select></label>
+  <span id="status" class="pill starting">-</span>
+  <span class="spacer"></span>
+  <span id="cfg" class="sub" style="margin:0"></span>
+</header>
+
+<main>
+<div id="err" class="err"></div>
+
+<section id="live">
+  <div class="steps">
+    <div class="step"><b>1 · Trainers propose</b><span>Devices with enough compute fine-tune the shared model on their own data and send an update.</span></div>
+    <div class="step"><b>2 · Every device scores</b><span>Each device, including the inference-only referees, measures how much each update would lower its own loss.</span></div>
+    <div class="step"><b>3 · Mixer protects the worst-off</b><span>The updates are weighted so the devices doing worst gain the most, instead of a plain average.</span></div>
+  </div>
+
+  <div class="roundbar">
+    <div class="roundlabel" id="roundLabel">Round -</div>
+    <input type="range" id="slider" min="0" max="0" value="0">
+    <button id="followBtn" class="on" title="Jump to each new round as it is written">Follow live</button>
+    <button id="playBtn" title="Replay the run from round 0">Replay</button>
+  </div>
+
+  <div class="grid">
+    <div class="panel">
+      <h2>Devices: test accuracy on their own data</h2>
+      <p class="sub">Red marks the worst-off device (highest test loss). The change is measured from round 0.</p>
+      <div id="devices" class="devices"></div>
+    </div>
+    <div class="panel">
+      <h2>Referee score table and the mix</h2>
+      <p class="sub" id="scoreSub">Each row is a device; each column is one trainer's update. A cell is the loss
+        reduction that device measured for that update (positive helps, negative hurts).</p>
+      <div id="scores"></div>
+    </div>
+  </div>
+
+  <div class="charts">
+    <div class="panel">
+      <h2>Worst-off device: test loss</h2>
+      <p class="sub">The quantity the method protects. Lower is better.</p>
+      <div id="chartWorst"></div>
+    </div>
+    <div class="panel">
+      <h2>Accuracy: average and worst device</h2>
+      <p class="sub">Solid: average over all devices. Thin: the lowest device.</p>
+      <div id="chartAcc"></div>
+    </div>
+  </div>
+</section>
+
+<section id="results" hidden>
+  <p class="sub">Committed results of the main experiment (10 seeds x 5 methods, 30 rounds each) and the
+    extra methods, from <code>docs/midway/figures/</code>. Method B is <code>superquantile_referee</code>.</p>
+  <div id="figs" class="figs"></div>
+</section>
+</main>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const S = { runs: [], run: null, cmp: null, state: null, cmpState: null, idx: 0, follow: true, playTimer: null };
+const FIG_CAPTIONS = {
+  "worst_loss_by_arm.png": "Worst-device test loss per method, 10 seeds (lower is better).",
+  "paired_vs_B.png": "Paired per-seed difference against method B.",
+  "worst_loss_curve.png": "Worst-device loss over 30 rounds, mean of 10 seeds.",
+  "proposer_share_B.png": "How much weight method B gives each trainer.",
+  "extra_worst_loss_by_arm.png": "Extra methods (sb64, vote_referee, fedmgda, fedprox) against B.",
+  "extra_device0_share.png": "Weight given to the big-data trainer under each method (figures count devices from 0: it is Device 1 on the live page).",
+};
+const FIG_ORDER = Object.keys(FIG_CAPTIONS);
+
+function el(tag, attrs = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "class") e.className = v; else if (k === "style") e.style.cssText = v; else e.setAttribute(k, v);
+  }
+  for (const k of kids) if (k != null) e.append(k instanceof Node ? k : document.createTextNode(String(k)));
+  return e;
+}
+const pct = (x) => x == null ? "–" : (100 * x).toFixed(1) + "%";
+const num = (x, d = 3) => x == null ? "–" : x.toFixed(d);
+const showErr = (msg) => { const e = $("err"); e.textContent = msg || ""; e.style.display = msg ? "block" : "none"; };
+
+async function getJSON(url) {
+  const r = await fetch(url, { cache: "no-store" });
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error || r.statusText);
+  return j;
+}
+
+async function loadRuns() {
+  const j = await getJSON("/api/runs");
+  S.runs = j.runs;
+  const keep = S.run, keepCmp = S.cmp;
+  const sel = $("runSel"), cmp = $("cmpSel");
+  sel.replaceChildren(...j.runs.map(r => el("option", { value: r.name }, r.name)));
+  cmp.replaceChildren(el("option", { value: "" }, "none"), ...j.runs.map(r => el("option", { value: r.name }, r.name)));
+  const fromUrl = new URLSearchParams(location.search);
+  S.run = keep || fromUrl.get("run") || (j.runs[0] && j.runs[0].name) || null;
+  S.cmp = keepCmp ?? fromUrl.get("compare") ?? "";
+  if (S.run) sel.value = S.run;
+  cmp.value = S.cmp || "";
+  if (!$("figs").childElementCount) {
+    const rank = f => { const i = FIG_ORDER.indexOf(f); return i < 0 ? FIG_ORDER.length : i; };
+    const figs = [...j.figures].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
+    $("figs").replaceChildren(...figs.map(f => el("figure", {},
+      el("img", { src: "/figures/" + encodeURIComponent(f), alt: f, loading: "lazy" }),
+      el("figcaption", {}, FIG_CAPTIONS[f] || f))));
+  }
+}
+
+async function refresh() {
+  if (!S.run) { $("devices").replaceChildren(el("div", { class: "empty" }, "No runs yet. Start one with scripts/run.py.")); return; }
+  try {
+    S.state = await getJSON("/api/state?run=" + encodeURIComponent(S.run));
+    S.cmpState = S.cmp ? await getJSON("/api/state?run=" + encodeURIComponent(S.cmp)) : null;
+    showErr("");
+  } catch (e) { showErr("Could not read run: " + e.message); return; }
+  const n = S.state.rounds.length;
+  const slider = $("slider");
+  slider.max = Math.max(0, n - 1);
+  if (S.follow && !S.playTimer) S.idx = Math.max(0, n - 1);
+  S.idx = Math.min(S.idx, Math.max(0, n - 1));
+  slider.value = S.idx;
+  render();
+}
+
+function render() {
+  const st = S.state; if (!st) return;
+  const c = st.config;
+  const status = $("status");
+  status.className = "pill " + st.status;
+  status.textContent = st.status === "running" ? `running · ${st.rounds_done}/${st.rounds_total}` :
+                       st.status === "finished" ? `finished · ${st.rounds_total} rounds` : "starting…";
+  $("cfg").textContent = `method ${c.arm} · seed ${c.seed} · ${c.n_trainers} trainers + ${c.n_infer_only} referees (${c.infer_quant})`;
+  const r = st.rounds[S.idx];
+  if (!r) {
+    $("roundLabel").textContent = "Round –";
+    $("devices").replaceChildren(el("div", { class: "empty", style: "grid-column:1/-1" }, "Loading the model and data; round 0 appears in a moment."));
+    $("scores").replaceChildren(); $("chartWorst").replaceChildren(); $("chartAcc").replaceChildren();
+    return;
+  }
+  $("roundLabel").textContent = `Round ${r.round} / ${st.rounds_total ?? "?"}`;
+  renderDevices(st, r);
+  renderScores(st, r);
+  $("chartWorst").replaceChildren(lineChart(
+    [series(st, x => x.worst_loss, "var(--bad)", 2.5, false, st.name),
+     S.cmpState && series(S.cmpState, x => x.worst_loss, "#6b7280", 2, true, S.cmpState.name)].filter(Boolean),
+    r.round, { yFmt: v => v.toFixed(2), xMax: st.rounds_total }));
+  $("chartAcc").replaceChildren(lineChart(
+    [series(st, x => x.mean_acc, "var(--good)", 2.5, false, "average · " + st.name),
+     series(st, x => x.min_acc, "var(--good)", 1.2, false, "worst · " + st.name),
+     S.cmpState && series(S.cmpState, x => x.mean_acc, "#6b7280", 2, true, "average · " + S.cmpState.name),
+     S.cmpState && series(S.cmpState, x => x.min_acc, "#6b7280", 1.2, true, "worst · " + S.cmpState.name)].filter(Boolean),
+    r.round, { yFmt: v => (100 * v).toFixed(0) + "%", xMax: st.rounds_total }));
+}
+
+function renderDevices(st, r) {
+  const r0 = st.rounds[0];
+  const cards = st.roles.map((role, i) => {
+    const acc = r.test_acc[i], loss = r.test_loss[i];
+    const d = (acc != null && r0.test_acc[i] != null) ? acc - r0.test_acc[i] : null;
+    const isWorst = i === r.worst_device;
+    return el("div", { class: `dev ${role}${isWorst ? " worst" : ""}` },
+      el("div", { class: "role" }, `Device ${i + 1} · ${role === "trainer" ? "trainer" : "referee"}`),
+      el("div", { class: "acc" }, pct(acc)),
+      el("div", { class: "meta" }, `loss ${num(loss)} `,
+        d == null || r.round === 0 ? "" : el("span", { class: d >= 0 ? "up" : "down" }, `${d >= 0 ? "▲" : "▼"} ${(100 * Math.abs(d)).toFixed(1)} pts`)),
+      isWorst ? el("span", { class: "tag" }, "WORST-OFF") : null);
+  });
+  $("devices").replaceChildren(...cards);
+}
+
+function cellColor(g, maxAbs) {
+  if (g == null) return "#f0f2f5";
+  const t = Math.min(1, Math.abs(g) / maxAbs);
+  const a = 0.12 + 0.78 * t;
+  return g >= 0 ? `rgba(17,128,106,${a})` : `rgba(196,66,26,${a})`;
+}
+
+function renderScores(st, r) {
+  const box = $("scores");
+  if (!r.mix) {
+    box.replaceChildren(el("div", { class: "empty" },
+      r.round === 0 ? "Round 0 is the starting model: nothing has been proposed or mixed yet. Move to round 1."
+                    : "No mixing record for this round."));
+    return;
+  }
+  const m = r.mix, K = m.w.length;
+  const owner = m.owner.length === K ? m.owner : [...Array(K).keys()];
+  let maxAbs = 0.05;
+  for (const row of m.gains) for (const g of row) if (g != null && g > -900) maxAbs = Math.max(maxAbs, Math.abs(g));
+  const head = el("tr", {}, el("th", { class: "rowh" }, "scored by ↓ / update from →"),
+    ...owner.map(o => el("th", {}, `Device ${o + 1}`)));
+  const used = new Set(m.used_rows.length ? m.used_rows : st.roles.map((_, i) => i));
+  const rows = m.gains.map((row, i) => el("tr", {},
+    el("th", { class: "rowh", style: `color:var(--${st.roles[i]})${used.has(i) ? "" : ";opacity:.45"}` },
+      `Device ${i + 1} · ${st.roles[i] === "trainer" ? "trainer" : "referee"}${m.present[i] === false ? " (absent)" : ""}`),
+    ...row.map((g, k) => owner[k] === i
+      ? el("td", { class: "own", title: "a trainer does not score its own update" }, "own")
+      : el("td", { style: `background:${cellColor(g, maxAbs)};color:${g != null && Math.abs(g) / maxAbs > 0.55 ? "#fff" : "inherit"}`,
+                   title: g == null ? "no score" : `gain ${g.toFixed(4)} ± ${(m.se[i]?.[k] ?? 0).toFixed(4)} (standard error)` },
+          g == null ? "–" : g <= -900 ? "broken" : (g >= 0 ? "+" : "") + g.toFixed(2)))));
+  const wsum = m.w.reduce((a, b) => a + (b || 0), 0) || 1;
+  const wrow = el("tr", { class: "wrow" }, el("th", { class: "rowh", style: "color:var(--ink)" }, "mixing weight →"),
+    ...m.w.map(w => { const p = (w || 0) / wsum;
+      return el("td", {}, el("div", { class: "wbar" }, el("i", { style: `width:${(100 * p).toFixed(1)}%` }), el("span", {}, (100 * p).toFixed(0) + "%"))); }));
+  const table = el("table", { class: "scores" }, el("thead", {}, head), el("tbody", {}, ...rows, wrow));
+  const legend = el("div", { class: "legend" },
+    el("span", {}, el("i", { class: "sw", style: "background:rgba(17,128,106,.8)" }), "update helps this device"),
+    el("span", {}, el("i", { class: "sw", style: "background:rgba(196,66,26,.8)" }), "update hurts this device"),
+    el("span", {}, el("i", { class: "sw", style: "background:#f0f2f5" }), "own update (not scored)"));
+  const notes = [];
+  if (m.no_update) notes.push("No update this round: the mixer kept the previous model.");
+  if (m.note) notes.push(m.note);
+  box.replaceChildren(table, legend, ...notes.map(t => el("div", { class: "note" }, t)));
+}
+
+function series(st, f, color, width, dashed, label) {
+  return { pts: st.rounds.map(r => [r.round, f(r)]).filter(p => p[1] != null), color, width, dashed, label };
+}
+
+function lineChart(list, cursor, { yFmt, xMax }) {
+  const W = 620, H = 270, L = 48, R = 12, T = 12, B = 68;
+  const NS = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(NS, "svg");
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`); svg.style.width = "100%";
+  const all = list.flatMap(s => s.pts);
+  if (!all.length) return svg;
+  const xs = all.map(p => p[0]), ys = all.map(p => p[1]);
+  const x0 = 0, x1 = Math.max(...xs, xMax || 0, 1);
+  let y0 = Math.min(...ys), y1 = Math.max(...ys); const pad = (y1 - y0) * 0.08 || 0.05; y0 -= pad; y1 += pad;
+  const X = x => L + (x - x0) / (x1 - x0) * (W - L - R), Y = y => T + (1 - (y - y0) / (y1 - y0)) * (H - T - B);
+  const add = (tag, attrs, text) => { const e = document.createElementNS(NS, tag);
+    for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v); if (text != null) e.textContent = text; svg.append(e); return e; };
+  for (let i = 0; i <= 4; i++) { const v = y0 + (y1 - y0) * i / 4;
+    add("line", { x1: L, x2: W - R, y1: Y(v), y2: Y(v), stroke: "#e6e9ed" });
+    add("text", { x: L - 6, y: Y(v) + 4, "text-anchor": "end" }, yFmt(v)); }
+  const step = Math.max(1, Math.ceil((x1 - x0) / 10));
+  for (let x = x0; x <= x1; x += step) add("text", { x: X(x), y: H - B + 16, "text-anchor": "middle" }, x);
+  add("text", { x: W - R, y: H - B + 30, "text-anchor": "end" }, "round →");
+  if (cursor != null) add("line", { x1: X(cursor), x2: X(cursor), y1: T, y2: H - B, stroke: "#9aa3ae", "stroke-dasharray": "3 3" });
+  list.forEach((s, i) => {
+    if (!s.pts.length) return;
+    add("path", { d: s.pts.map((p, j) => `${j ? "L" : "M"}${X(p[0]).toFixed(1)},${Y(p[1]).toFixed(1)}`).join(""),
+      fill: "none", stroke: s.color, "stroke-width": s.width, "stroke-dasharray": s.dashed ? "6 4" : "none" });
+    for (const p of s.pts) if (s.width > 2) add("circle", { cx: X(p[0]), cy: Y(p[1]), r: 2.6, fill: s.color });
+    const lx = L + (i % 2) * 260, ly = H - B + 44 + Math.floor(i / 2) * 15;
+    add("line", { x1: lx, x2: lx + 18, y1: ly - 4, y2: ly - 4, stroke: s.color, "stroke-width": s.width, "stroke-dasharray": s.dashed ? "5 3" : "none" });
+    add("text", { x: lx + 24, y: ly }, s.label.length > 44 ? s.label.slice(0, 43) + "…" : s.label);
+  });
+  return svg;
+}
+
+function stopPlay() { clearInterval(S.playTimer); S.playTimer = null; $("playBtn").classList.remove("on"); $("playBtn").textContent = "Replay"; }
+function setFollow(on) { S.follow = on; $("followBtn").classList.toggle("on", on); }
+
+$("slider").addEventListener("input", e => { stopPlay(); setFollow(false); S.idx = +e.target.value; render(); });
+$("followBtn").addEventListener("click", () => { stopPlay(); setFollow(!S.follow); if (S.follow) refresh(); });
+$("playBtn").addEventListener("click", () => {
+  if (S.playTimer) { stopPlay(); return; }
+  setFollow(false); S.idx = 0; $("slider").value = 0; render();
+  $("playBtn").classList.add("on"); $("playBtn").textContent = "Stop";
+  S.playTimer = setInterval(() => {
+    const n = S.state ? S.state.rounds.length : 0;
+    if (S.idx >= n - 1) { stopPlay(); return; }
+    S.idx++; $("slider").value = S.idx; render();
+  }, 1400);
+});
+$("runSel").addEventListener("change", e => { stopPlay(); S.run = e.target.value; setFollow(true); refresh(); });
+$("cmpSel").addEventListener("change", e => { S.cmp = e.target.value; refresh(); });
+document.addEventListener("keydown", e => {
+  if (e.target.tagName === "SELECT") return;
+  const n = S.state ? S.state.rounds.length : 0;
+  if (e.key === "ArrowRight" && S.idx < n - 1) { stopPlay(); setFollow(false); S.idx++; }
+  else if (e.key === "ArrowLeft" && S.idx > 0) { stopPlay(); setFollow(false); S.idx--; }
+  else return;
+  $("slider").value = S.idx; render();
+});
+for (const [btn, show] of [["tabLive", "live"], ["tabResults", "results"]]) {
+  $(btn).addEventListener("click", () => {
+    $("live").hidden = show !== "live"; $("results").hidden = show !== "results";
+    $("tabLive").classList.toggle("on", show === "live"); $("tabResults").classList.toggle("on", show === "results");
+  });
+}
+
+(async () => {
+  try { await loadRuns(); } catch (e) { showErr("Dashboard server not reachable: " + e.message); }
+  await refresh();
+  setInterval(async () => { if (S.follow && !S.playTimer) { try { await loadRuns(); } catch (_) {} await refresh(); } }, 2000);
+})();
+</script>
+</body>
+</html>
