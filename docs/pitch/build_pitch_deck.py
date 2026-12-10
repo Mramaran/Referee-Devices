@@ -3,7 +3,13 @@
 Every result number comes from the committed summaries (docs/midway/main_summary.json and
 extra_summary.json). The big-data device's weight share is computed from runs/main/ when those
 run folders are present and cached in docs/pitch/deck_numbers.json, so the deck also builds on
-a machine without them. Same look as the first draft (pitch_deck_rough.pdf).
+a machine without them.
+
+Design: the "Research Lab" palette of the ui-ux-pro-max design data (institutional navy, slate,
+one amber accent, serif headings). Dark slides carry the problem and the close, one full amber
+slide marks the key insight, and the evidence sits on light slides. Amber always means "ours" in
+the charts. IBM Plex Serif / Sans / Mono when installed (the PDF embeds them), else Liberation or
+DejaVu.
 """
 from __future__ import annotations
 
@@ -17,7 +23,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 from matplotlib import font_manager  # noqa: E402
 from matplotlib.backends.backend_pdf import PdfPages  # noqa: E402
-from matplotlib.patches import FancyBboxPatch, Rectangle  # noqa: E402
+from matplotlib.patches import Ellipse, Rectangle  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -26,10 +32,29 @@ OUT = HERE / "pitch_deck.pdf"
 CACHE = HERE / "deck_numbers.json"
 SCREENSHOT = HERE / "dashboard_bank_story.png"
 
-TEAL, INK, MUTED = "#0F6E6E", "#1B1F24", "#5B6470"
-CARD, CARD2, GREY, WARN = "#E8F2F1", "#D3E9E7", "#9CA3AF", "#B85C1E"
+# palette (Research Lab row of ui-ux-pro-max colors.csv, plus a lighter amber for dark slides)
+INK = "#0F172A"        # text on light, background of dark slides
+NAVY = "#1E3A5F"       # primary
+PAPER = "#F8FAFC"      # light slide background
+PANEL = "#E9EEF5"      # muted surface
+SLATE = "#475569"      # muted text on light
+BORDER = "#CBD5E1"
+GREY = "#94A3B8"       # the other methods in charts
+GOLD = "#A16207"       # accent text on light
+AMBER = "#D97706"      # "ours" in charts, the insight slide
+AMBER_LT = "#FBBF24"   # accent on dark
+RED, RED_BG = "#B42318", "#FDF1F0"
+
+THEMES = {
+    "light": {"bg": PAPER, "fg": INK, "muted": SLATE, "accent": GOLD, "mark": AMBER, "rule": BORDER},
+    "dark": {"bg": INK, "fg": "#F1F5F9", "muted": "#94A3B8", "accent": AMBER_LT, "mark": AMBER_LT,
+             "rule": "#334155"},
+    "amber": {"bg": AMBER, "fg": INK, "muted": "#451A03", "accent": INK, "mark": INK, "rule": "#B45309"},
+}
+
 W, H = 13.333, 7.5  # inches, 16:9
-FOOTER = "Referee Devices  ·  Ember Syndicate  ·  Perceptron 2026"
+N_SLIDES = 14
+FOOTER = "REFEREE DEVICES  ·  EMBER SYNDICATE  ·  PERCEPTRON 2026"
 QUICKSTART_URL = "https://github.com/Mramaran/perceptron-fl/blob/main/docs/QUICKSTART.md"
 
 ARM_LABEL = {
@@ -41,16 +66,20 @@ ARM_LABEL = {
 }
 
 
-def _font() -> str:
+def _font(*preferred: str) -> str:
     names = {f.name for f in font_manager.fontManager.ttflist}
-    for name in ("Liberation Sans", "Arial", "Helvetica", "DejaVu Sans"):
+    for name in (*preferred, "Liberation Sans", "Arial", "Helvetica", "DejaVu Sans"):
         if name in names:
             return name
     return "sans-serif"
 
 
+SANS = _font("IBM Plex Sans")
+SERIF = _font("IBM Plex Serif", "Liberation Serif", "DejaVu Serif")
+MONO = _font("IBM Plex Mono", "Liberation Mono", "DejaVu Sans Mono")
+
 # no hinting and a high measuring resolution, so measured word widths match the PDF
-plt.rcParams.update({"font.family": _font(), "pdf.fonttype": 42, "text.hinting": "none",
+plt.rcParams.update({"font.family": SANS, "pdf.fonttype": 42, "text.hinting": "none",
                      "text.hinting_factor": 1, "figure.dpi": 300})
 
 
@@ -104,9 +133,9 @@ def mean(xs) -> float:
 class Slide:
     """One page; coordinates in inches from the top-left corner."""
 
-    def __init__(self, pdf: PdfPages, number: int | None):
-        self.pdf, self.number = pdf, number
-        self.fig = plt.figure(figsize=(W, H))
+    def __init__(self, pdf: PdfPages, number: int | None, theme: str = "light"):
+        self.pdf, self.number, self.t = pdf, number, THEMES[theme]
+        self.fig = plt.figure(figsize=(W, H), facecolor=self.t["bg"])
         self.r = self.fig.canvas.get_renderer()
         self._w: dict = {}
 
@@ -118,105 +147,122 @@ class Slide:
     def fy(y):
         return 1 - y / H
 
-    def text(self, x, y, s, size=14, color=INK, weight="normal", ha="left", va="top", style="normal"):
-        return self.fig.text(self.fx(x), self.fy(y), s, fontsize=size, color=color, fontweight=weight,
-                             ha=ha, va=va, fontstyle=style)
+    def text(self, x, y, s, size=14, color=None, weight="normal", ha="left", va="top", style="normal",
+             family=None):
+        return self.fig.text(self.fx(x), self.fy(y), s, fontsize=size, color=color or self.t["fg"],
+                             fontweight=weight, ha=ha, va=va, fontstyle=style, family=family or SANS)
 
-    def width(self, s, size, weight="normal") -> float:
+    def width(self, s, size, weight="normal", family=None) -> float:
         """Advance width of ``s`` in inches, side bearings included (measured between two bars)."""
-        key = (s, size, weight)
+        key = (s, size, weight, family)
         if key not in self._w:
             def ext(txt):
-                t = self.fig.text(0, 0, txt, fontsize=size, fontweight=weight)
+                t = self.fig.text(0, 0, txt, fontsize=size, fontweight=weight, family=family or SANS)
                 w = t.get_window_extent(self.r).width / self.fig.dpi
                 t.remove()
                 return w
             self._w[key] = ext("|" + s + "|") - ext("||")
         return self._w[key]
 
-    def rich(self, x, y, segments, width, size=14, color=INK, leading=1.38) -> float:
+    def rich(self, x, y, segments, width, size=14, color=None, leading=1.38, family=None, bold_color=None,
+             bold_weight="bold") -> float:
         """Flow [(text, bold), ...] inside ``width``; returns the y just below the last line."""
-        space = self.width(" ", size)
+        space = self.width(" ", size, family=family)
         cx, line, prev_ends_space = x, 0, True
         for text, bold in segments:
-            weight = "bold" if bold else "normal"
+            weight = bold_weight if bold else "normal"
+            col = (bold_color or color) if bold else color
             for i, word in enumerate(text.split(" ")):
                 if not word:
                     continue
                 # glue to the previous segment only when neither side has a space ("quietly" + ".")
                 if i == 0 and cx > x and not prev_ends_space:
                     cx -= space
-                ww = self.width(word, size, weight)
+                ww = self.width(word, size, weight, family)
                 if cx > x and cx + ww > x + width:
                     line += 1
                     cx = x
-                self.text(cx, y + line * size / 72 * leading, word, size=size, color=color, weight=weight)
+                self.text(cx, y + line * size / 72 * leading, word, size=size, color=col, weight=weight,
+                          family=family)
                 cx += ww + space
             prev_ends_space = text.endswith(" ")
         return y + (line + 1) * size / 72 * leading
 
-    def bullets(self, x, y, items, width, size=15, gap=0.16):
+    def bullets(self, x, y, items, width, size=15, gap=0.16, color=None, bold_color=None):
+        side = size / 72 * 0.3
         for segs in items:
             if isinstance(segs, str):
                 segs = [(segs, False)]
-            self.text(x, y - size / 72 * 0.08, "•", size=size * 1.25, color=TEAL)
-            y = self.rich(x + 0.3, y, segs, width - 0.3, size=size) + gap
+            self.rect(x, y + size / 72 * 0.62 - side / 2, side, side, self.t["mark"])
+            y = self.rich(x + 0.32, y, segs, width - 0.32, size=size, color=color, bold_color=bold_color) + gap
         return y
 
-    def box(self, x, y, w, h, color=CARD, edge=None, radius=0.1):
-        self.fig.patches.append(FancyBboxPatch(
-            (self.fx(x), self.fy(y + h)), w / W, h / H, transform=self.fig.transFigure,
-            boxstyle=f"round,pad=0,rounding_size={radius / W}", facecolor=color,
-            edgecolor=edge or color, linewidth=1.2))
-
-    def rect(self, x, y, w, h, color):
+    def rect(self, x, y, w, h, color, edge=None, zorder=1):
         self.fig.patches.append(Rectangle((self.fx(x), self.fy(y + h)), w / W, h / H,
-                                          transform=self.fig.transFigure, color=color))
+                                          transform=self.fig.transFigure, facecolor=color,
+                                          edgecolor=edge or "none", linewidth=1, zorder=zorder))
+
+    def dot(self, cx, cy, d, face, edge=None, lw=1.6, zorder=3):
+        self.fig.patches.append(Ellipse((self.fx(cx), self.fy(cy)), d / W, d / H, transform=self.fig.transFigure,
+                                        facecolor=face, edgecolor=edge or face, linewidth=lw, zorder=zorder))
 
     def axes(self, x, y, w, h):
         return self.fig.add_axes([self.fx(x), self.fy(y + h), w / W, h / H])
 
-    def header(self, kicker, title):
-        self.rect(0, 0, W, 0.07, TEAL)
-        self.text(0.7, 0.55, kicker.upper(), size=10, color=TEAL, weight="bold")
-        self.text(0.7, 0.8, title, size=28, weight="bold")
+    def header(self, kicker, title, size=30):
+        self.rect(0.7, 0.47, 0.32, 0.045, self.t["accent"])
+        label = f"{self.number:02d}   {kicker.upper()}" if self.number else kicker.upper()
+        self.text(1.14, 0.38, label, size=10.5, color=self.t["accent"], family=MONO)
+        self.text(0.7, 0.78, title, size=size, weight="semibold", family=SERIF)
 
     def save(self):
         if self.number is not None:
-            self.text(0.7, H - 0.4, FOOTER, size=8, color=MUTED)
-            self.text(W - 0.7, H - 0.4, str(self.number), size=8, color=MUTED, ha="right")
-        self.pdf.savefig(self.fig)
+            self.text(0.7, H - 0.42, FOOTER, size=7.5, color=self.t["muted"], family=MONO)
+            self.text(W - 0.7, H - 0.42, f"{self.number:02d} / {N_SLIDES:02d}", size=7.5, color=self.t["muted"],
+                      ha="right", family=MONO)
+        self.pdf.savefig(self.fig, facecolor=self.t["bg"])
         plt.close(self.fig)
 
 
-def style_axes(ax):
+def style_axes(ax, bg=PAPER):
+    ax.set_facecolor(bg)
     for side in ("top", "right"):
         ax.spines[side].set_visible(False)
     for side in ("left", "bottom"):
-        ax.spines[side].set_color("#C9CED6")
-    ax.tick_params(colors=MUTED, labelsize=11)
-    ax.yaxis.grid(True, color="#E6E9ED", linewidth=0.8)
+        ax.spines[side].set_color(BORDER)
+    ax.tick_params(colors=SLATE, labelsize=11, length=0, pad=8)
+    ax.yaxis.grid(True, color="#E2E8F0", linewidth=0.8)
     ax.set_axisbelow(True)
 
 
 # ---------------------------------------------------------------- slides
 
 def s_title(pdf):
-    s = Slide(pdf, None)
-    s.rect(0, 0, W, H, TEAL)
-    s.text(0.9, 2.6, "Referee Devices", size=48, color="white", weight="bold")
-    s.text(0.9, 3.65, "Devices too weak to train can still judge.", size=22, color="white")
+    s = Slide(pdf, None, "dark")
+    t = s.t
+    s.text(0.9, 1.35, "PERCEPTRON HACKATHON 2026  ·  FINALS", size=11, color=AMBER_LT, family=MONO)
+    s.text(0.9, 1.95, "Referee Devices", size=56, weight="semibold", family=SERIF)
+    s.text(0.9, 3.2, "Devices too weak to train can still judge.", size=22, color="#CBD5E1")
+    s.rect(0.9, 4.05, 0.9, 0.06, AMBER_LT)
     for i, line in enumerate(["Team Ember Syndicate  ·  TM-23743020186",
                               "Theme 1, Problem 1: Cheap fine-tuning across weak, scattered devices",
                               "Perceptron Hackathon 2026  ·  Techfest, IIT Bombay"]):
-        s.text(0.9, 5.3 + i * 0.33, line, size=12.5, color="white")
+        s.text(0.9, 4.6 + i * 0.38, line, size=12.5, color=t["muted"])
+    # the setup in one picture: 4 devices train, 4 only judge
+    x0, step, d = 9.05, 1.0, 0.56
+    s.text(x0 - d / 2, 1.95, "TRAIN AND JUDGE", size=9.5, color=t["muted"], family=MONO)
+    s.text(x0 - d / 2, 3.35, "JUDGE ONLY", size=9.5, color=t["muted"], family=MONO)
+    for j in range(4):
+        s.dot(x0 + j * step, 2.7, d, AMBER_LT)
+        s.dot(x0 + j * step, 4.1, d, INK, edge="#94A3B8", lw=2.2)
+    s.text(x0 - d / 2, 4.75, "Every device scores every update.", size=12, color=t["muted"])
     s.save()
 
 
 def s_problem(pdf):
-    s = Slide(pdf, 2)
+    s = Slide(pdf, 2, "dark")
     s.header("The problem", "One model, many devices, unequal voices")
-    s.bullets(0.8, 1.9, [
+    s.bullets(0.8, 2.0, [
         "We want to fine-tune one shared AI model on many scattered devices: phones, old laptops, "
         "branch PCs, edge boxes. Each has its own data.",
         [("Most of them are too weak to train.", True),
@@ -224,73 +270,83 @@ def s_problem(pdf):
         [("The data-rich device wins.", True),
          (" FedAvg averages by data size, so the model fits the biggest device.", False)],
         [("Average accuracy looks fine and hides", False), (" who the model is failing", True), (".", False)],
-    ], width=11.5, size=18, gap=0.28)
+    ], width=11.5, size=20, gap=0.34, color="#CBD5E1", bold_color=s.t["fg"])
     s.save()
 
 
 def s_concrete(pdf):
-    s = Slide(pdf, 3)
+    s = Slide(pdf, 3, "dark")
     s.header("The problem, concretely", "What that looks like")
-    rows = [("Device 1 (60% of data)", 1.0, TEAL), ("Device 2", 0.25, GREY), ("Device 3", 0.17, GREY),
-            ("Device 4", 0.13, GREY), ("Devices 5-8 (cannot train)", 0.11, GREY)]
+    rows = [("Device 1 (60% of data)", 1.0, AMBER_LT), ("Device 2", 0.25, "#475569"), ("Device 3", 0.17, "#475569"),
+            ("Device 4", 0.13, "#475569"), ("Devices 5-8 (cannot train)", 0.11, "#334155")]
     for i, (name, frac, col) in enumerate(rows):
-        y = 2.0 + i * 0.72
-        s.text(0.8, y + 0.08, name, size=14)
-        s.rect(4.2, y, 8.0 * frac, 0.42, col)
-    s.text(4.2, 5.65, "Share of training data in our test setup (illustrative bar lengths; the 60% device is real)",
-           size=10, color=MUTED, style="italic")
+        y = 1.95 + i * 0.72
+        s.text(0.8, y + 0.08, name, size=14, color=s.t["fg"] if i == 0 else "#CBD5E1",
+               weight="bold" if i == 0 else "normal")
+        s.rect(4.2, y, 7.6 * frac, 0.42, col)
+    s.text(4.2 + 7.6 + 0.15, 1.95 + 0.07, "60%", size=15, color=AMBER_LT, weight="bold", family=MONO)
+    s.text(4.2, 5.6, "Share of training data in our test setup (illustrative bar lengths; the 60% device is real)",
+           size=10, color=s.t["muted"], style="italic")
     s.text(0.8, 6.2, "The model learns what Device 1 needs. Devices 5-8 never get a say.",
-           size=18, color=TEAL, weight="bold")
+           size=19, color=AMBER_LT, weight="bold")
     s.save()
 
 
 def s_insight(pdf):
-    s = Slide(pdf, 4)
+    s = Slide(pdf, 4, "amber")
     s.header("Key insight", "Training is expensive. Judging is cheap.")
-    for x, col, head, body in ((0.8, "#F1F2F4", "Training an update",
+    for x, tag, head, body in ((0.8, "EXPENSIVE", "Training an update",
                                 "Backpropagation, optimiser state, full-precision weights. Needs a capable device."),
-                               (6.9, CARD, "Judging an update",
+                               (7.0, "CHEAP", "Judging an update",
                                 "A few forward passes on local data with a 4-bit copy of the model. "
                                 "Any device that can run the model can do it.")):
-        s.box(x, 2.0, 5.6, 1.9, col)
-        s.text(x + 0.3, 2.3, head, size=16, weight="bold")
-        s.rich(x + 0.3, 2.75, [(body, False)], 5.0, size=14)
-    s.text(0.8, 4.7, "So let the weak devices judge the updates the strong devices propose.",
-           size=20, weight="bold")
+        s.text(x, 2.0, tag, size=10.5, color=s.t["muted"], family=MONO)
+        s.text(x, 2.32, head, size=22, weight="semibold", family=SERIF)
+        s.rich(x, 2.98, [(body, False)], 5.3, size=15)
+    s.rect(6.55, 2.0, 0.025, 1.95, s.t["rule"])
+    s.rect(0.8, 4.55, 11.7, 0.035, INK)
+    for i, line in enumerate(("So let the weak devices judge", "the updates the strong devices propose.")):
+        s.text(0.8, 4.9 + i * 0.52, line, size=28, weight="semibold", family=SERIF)
     s.save()
 
 
 def s_how(pdf):
     s = Slide(pdf, 5)
     s.header("Our solution", "How it works: four steps every round")
-    steps = [("1  Propose", "Capable devices fine-tune a small LoRA adapter and send the update."),
-             ("2  Judge", "Every device, weak ones too, scores each update on its own data."),
-             ("3  Combine", "The server mixes the updates to protect the worst-off quarter of devices."),
-             ("4  Audit", "Every round logs each device's share and predicted vs. real gain.")]
+    steps = [("Propose", "Capable devices fine-tune a small LoRA adapter and send the update."),
+             ("Judge", "Every device, weak ones too, scores each update on its own data."),
+             ("Combine", "The server mixes the updates to protect the worst-off quarter of devices."),
+             ("Audit", "Every round logs each device's share and predicted vs. real gain.")]
     for i, (head, body) in enumerate(steps):
         x = 0.8 + i * 3.0
-        s.box(x, 1.9, 2.7, 3.0, CARD2 if i == 2 else CARD)
-        s.text(x + 0.25, 2.15, head, size=17, color=TEAL, weight="bold")
-        s.rich(x + 0.25, 2.7, [(body, False)], 2.25, size=14)
-        if i < 3:
-            s.text(x + 2.85, 3.25, "→", size=16, color=TEAL, ha="center", weight="bold")
-    s.text(0.8, 5.35, "Combine step: superquantile aggregation over all devices' scores "
-                      "(weights sum to 1, so the model moves every round).", size=13, color=MUTED)
+        key = i == 2
+        if key:
+            s.rect(x - 0.2, 1.8, 2.9, 3.4, PANEL, zorder=0)
+        s.rect(x, 2.0, 2.5, 0.045, AMBER if key else INK)
+        s.text(x, 2.25, f"0{i + 1}", size=30, color=GOLD, family=MONO)
+        s.text(x, 3.0, head, size=18, weight="bold")
+        s.rich(x, 3.5, [(body, False)], 2.45, size=14, color=SLATE)
+    s.rich(0.8, 5.6, [("Combine step: superquantile aggregation over all devices' scores "
+                       "(weights sum to 1, so the model moves every round).", False)], 11.7, size=13, color=SLATE)
     s.save()
 
 
 def s_cheap(pdf):
     s = Slide(pdf, 6)
     s.header("Our solution", "Why it is cheap")
-    s.bullets(0.8, 1.9, [
-        [("Small updates:", True), (" only the LoRA B matrix is trained; A is frozen and shared, so "
-                                    "averaging B averages the weight change exactly.", False)],
-        [("Weak devices never train:", True), (" they run a 4-bit model and do forward passes only.", False)],
-        [("Light network traffic:", True), (" the adapter goes out, a few loss numbers come back. Raw data "
-                                            "and the full model never leave a device.", False)],
-        [("Dropout-tolerant:", True), (" a missing judge is filled with the worst score any present "
-                                       "device gave, so an absence never makes an update look better.", False)],
-    ], width=11.6, size=18, gap=0.28)
+    cells = [("Small updates", "Only the LoRA B matrix is trained; A is frozen and shared, so averaging B averages "
+                               "the weight change exactly."),
+             ("Weak devices never train", "They run a 4-bit model and do forward passes only."),
+             ("Light network traffic", "The adapter goes out, a few loss numbers come back. Raw data and the full "
+                                       "model never leave a device."),
+             ("Dropout-tolerant", "A missing judge is filled with the worst score any present device gave, so an "
+                                  "absence never makes an update look better.")]
+    for k, (head, body) in enumerate(cells):
+        x, y = 0.8 + (k % 2) * 6.0, 1.85 + (k // 2) * 2.2
+        s.rect(x, y, 5.7, 1.95, "#FFFFFF", edge=BORDER)
+        s.rect(x, y, 0.07, 1.95, AMBER, zorder=2)
+        s.text(x + 0.38, y + 0.3, head, size=18, weight="bold")
+        s.rich(x + 0.38, y + 0.8, [(body, False)], 5.0, size=14.5, color=SLATE)
     s.save()
 
 
@@ -308,24 +364,34 @@ def s_built(pdf):
         "Full audit log per round; every run records its commit, machine and package versions; "
         "the result tables rebuild exactly from the run folders.",
         [("Live dashboard", True), (" that follows a run round by round, with a bank-branch story mode.", False)],
-    ], width=11.8, size=16, gap=0.2)
+    ], width=11.8, size=16, gap=0.22)
     s.save()
 
 
 def s_rigour(pdf):
     s = Slide(pdf, 8)
     s.header("Rigour", "We tested our first idea, and it failed")
-    s.bullets(0.8, 1.9, [
-        [("Round 1 plan: a referee program that may also ", False), ("refuse", True),
-         (" an update. We fixed a pass rule in advance: win 4 of 5 pilot seeds.", False)],
-        [("Pilot result: beat uniform on ", False), ("0 of 5", True),
-         (" seeds. The judges refused almost every update, so the model stopped learning.", False)],
-        [("We switched to the fallback ", False), ("declared in Round 1", True),
-         (": superquantile aggregation.", False)],
-        [("A bake-off on separate seeds, with a selection rule written before the runs, chose ", False),
-         ("superquantile + referees", True), (" (method B).", False)],
-        "Main experiment on 10 fresh seeds. Development, pilot and main seeds never overlap.",
-    ], width=11.8, size=17, gap=0.26)
+    stages = [
+        ("ROUND 1", [("Round 1 plan: a referee program that may also ", False), ("refuse", True),
+                     (" an update. We fixed a pass rule in advance: win 4 of 5 pilot seeds.", False)], None),
+        ("PILOT", [("Pilot result: beat uniform on ", False), ("0 of 5", True),
+                   (" seeds. The judges refused almost every update, so the model stopped learning.", False)], RED),
+        ("SWITCH", [("We switched to the fallback ", False), ("declared in Round 1", True),
+                    (": superquantile aggregation.", False)], None),
+        ("BAKE-OFF", [("A bake-off on separate seeds, with a selection rule written before the runs, chose ", False),
+                      ("superquantile + referees", True), (" (method B).", False)], None),
+        ("MAIN", [("Main experiment on 10 fresh seeds. Development, pilot and main seeds never overlap.", False)],
+         AMBER),
+    ]
+    size, line_x, y = 17, 2.35, 1.95
+    centres = []
+    for label, segs, col in stages:
+        cy = y + size / 72 * 0.62
+        centres.append(cy)
+        s.text(2.0, cy, label, size=10.5, color=SLATE, family=MONO, ha="right", va="center")
+        s.dot(line_x, cy, 0.17, col or PAPER, edge=col or SLATE, lw=1.8)
+        y = s.rich(2.75, y, segs, 9.9, size=size, bold_color=RED if col == RED else None) + 0.3
+    s.rect(line_x - 0.01, centres[0], 0.02, centres[-1] - centres[0], BORDER, zorder=0)
     s.save()
 
 
@@ -339,27 +405,31 @@ def s_main_result(pdf, n):
     for i, a in enumerate(order):
         ys = m["worst"][a]
         ours = a == "superquantile_referee"
-        col = TEAL if ours else GREY
-        ax.scatter([i + (k - 4.5) * 0.035 for k in range(len(ys))], ys, s=22, color=col, alpha=0.55, zorder=3)
+        ax.scatter([i + (k - 4.5) * 0.035 for k in range(len(ys))], ys, s=24, color=AMBER if ours else GREY,
+                   alpha=0.7 if ours else 0.6, zorder=3, linewidths=0)
         mu = mean(ys)
-        ax.plot([i - 0.28, i + 0.28], [mu, mu], color=TEAL if ours else INK, linewidth=3, zorder=4)
-        ax.text(i + 0.32, mu, f"{mu:.3f}", va="center", fontsize=11, color=INK, fontweight="bold")
+        ax.plot([i - 0.28, i + 0.28], [mu, mu], color=GOLD if ours else INK, linewidth=3, zorder=4)
+        ax.text(i + 0.32, mu, f"{mu:.3f}", va="center", fontsize=10.5, color=GOLD if ours else INK,
+                fontweight="bold", family=MONO)
     ax.set_xticks(range(len(order)), [ARM_LABEL[a] for a in order], fontsize=11)
+    ax.get_xticklabels()[0].set_color(GOLD)
+    ax.get_xticklabels()[0].set_fontweight("bold")
     ax.set_xlim(-0.5, len(order) - 0.3)
-    ax.set_ylabel("worst-device test loss (lower is better)", color=MUTED, fontsize=11)
+    ax.set_ylabel("worst-device test loss (lower is better)", color=SLATE, fontsize=11)
     acc = {a: 100 * mean(m["accuracy"][a]) for a in order}
     x0 = 8.8
     y = s.rich(x0, 1.8, [("Dots are seeds, bars are means. Measure: the highest test loss of the 8 devices, "
-                          "averaged over the last 3 of 30 rounds.", False)], 3.9, size=11.5, color=MUTED)
+                          "averaged over the last 3 of 30 rounds.", False)], 3.9, size=11.5, color=SLATE)
     y = s.rich(x0, y + 0.2, [("Accuracy (mean over devices): ", False),
                              (f"ours {acc['superquantile_referee']:.1f}%, FedAvg {acc['fedavg']:.1f}%", True),
                              (f" ({m['accuracy_gap_vs_fedavg_points']:+.2f} points).", False)], 3.9, size=13)
     y = s.rich(x0, y + 0.15, [("Lowest mean worst-device loss: ", False), ("FedAvg", True),
                               (f" ({mean(m['worst']['fedavg']):.3f} vs ours "
                                f"{mean(m['worst']['superquantile_referee']):.3f}).", False)], 3.9, size=13)
-    s.box(x0, y + 0.25, 3.9, 1.8, "#FCF0E7", edge=WARN)
-    s.text(x0 + 0.2, y + 0.43, "Round 1 claim, honestly", size=13, color=WARN, weight="bold")
-    s.rich(x0 + 0.2, y + 0.78,
+    s.rect(x0, y + 0.25, 3.9, 1.85, RED_BG)
+    s.rect(x0, y + 0.25, 0.06, 1.85, RED, zorder=2)
+    s.text(x0 + 0.25, y + 0.43, "Round 1 claim, honestly", size=13, color=RED, weight="bold")
+    s.rich(x0 + 0.25, y + 0.78,
            [("Lower than uniform and than ours-without-weak-devices on at least 9 of 10 seeds: ", False),
             ("not met", True),
             (f" ({m['wins']['uniform']} and {m['wins']['referee_trainers_only']} of 10). "
@@ -385,24 +455,27 @@ def s_paired(pdf, n):
     ]
     s = Slide(pdf, 10)
     s.header("What the 10 seeds show", "The weak devices' votes make superquantile better")
-    for x, head in ((0.8, "Ours compared with"), (6.4, "Seeds where ours\nis lower"),
-                    (8.6, "Mean difference\nin worst loss"), (10.6, "95% interval")):
-        s.text(x, 1.7, head, size=11.5, color=MUTED, weight="bold")
+    for x, head in ((0.8, "OURS COMPARED WITH"), (6.4, "SEEDS WHERE OURS\nIS LOWER"),
+                    (8.6, "MEAN DIFFERENCE\nIN WORST LOSS"), (10.6, "95% INTERVAL")):
+        s.text(x, 1.7, head, size=9.5, color=SLATE, family=MONO)
     for i, (name, wins, diff, ci) in enumerate(rows):
-        y = 2.4 + i * 0.47
+        y = 2.45 + i * 0.47
         hl = i == 0
         if hl:
-            s.box(0.65, y - 0.1, 12.05, 0.44, CARD2, radius=0.05)
+            s.rect(0.65, y - 0.1, 12.05, 0.44, PANEL, zorder=0)
+            s.rect(0.65, y - 0.1, 0.06, 0.44, AMBER)
+        else:
+            s.rect(0.65, y - 0.11, 12.05, 0.01, BORDER, zorder=0)
         weight = "bold" if hl else "normal"
         s.text(0.8, y, name, size=13, weight=weight)
-        s.text(6.4, y, f"{wins} of 10", size=13, weight=weight)
-        s.text(8.6, y, f"{diff:+.3f}", size=13, weight=weight, color=TEAL if diff > 0 else WARN)
+        s.text(6.4, y, f"{wins} of 10", size=12.5, weight=weight, family=MONO)
+        s.text(8.6, y, f"{diff:+.3f}", size=12.5, weight=weight, color=GOLD if diff > 0 else RED, family=MONO)
         lo = f"{ci[0]:+.4f}" if abs(ci[0]) < 0.001 else f"{ci[0]:+.3f}"  # do not print a positive bound as +0.000
-        s.text(10.6, y, f"{lo} to {ci[1]:+.3f}", size=13, weight=weight)
+        s.text(10.6, y, f"{lo} to {ci[1]:+.3f}", size=12.5, weight=weight, family=MONO)
     s.rich(0.8, 6.3, [("Positive = ours lower. Adding the weak devices' scores to superquantile is the one "
                        "comparison whose interval sits above zero, just. Intervals are descriptive and not "
                        "corrected for 8 comparisons. FedAvg and FedProx remain strong baselines.", False)],
-           11.8, size=11.5, color=MUTED)
+           11.8, size=11.5, color=SLATE)
     s.save()
 
 
@@ -414,15 +487,18 @@ def s_audit(pdf, n):
     ax = s.axes(1.15, 1.75, 6.4, 4.5)
     style_axes(ax)
     vals = [100 * share[a] for a in order]
-    ax.bar(range(len(order)), vals, color=[TEAL if a == "superquantile_referee" else GREY for a in order],
+    ax.bar(range(len(order)), vals, color=[AMBER if a == "superquantile_referee" else GREY for a in order],
            width=0.62, zorder=3)
     for i, v in enumerate(vals):
-        ax.text(i, v + 1.5, f"{v:.0f}%", ha="center", fontsize=12, fontweight="bold", color=INK)
-    ax.axhline(25, color=MUTED, linestyle="--", linewidth=1)
-    ax.text(len(order) - 0.55, 26.5, "equal share 25%", fontsize=10, color=MUTED, ha="right")
+        ax.text(i, v + 1.5, f"{v:.0f}%", ha="center", fontsize=12, fontweight="bold", family=MONO,
+                color=GOLD if i == 0 else INK)
+    ax.axhline(25, color=SLATE, linestyle=(0, (4, 3)), linewidth=1)
+    ax.text(len(order) - 0.55, 26.5, "equal share 25%", fontsize=10, color=SLATE, ha="right")
     ax.set_xticks(range(len(order)), [ARM_LABEL[a] for a in order], fontsize=10.5)
+    ax.get_xticklabels()[0].set_color(GOLD)
+    ax.get_xticklabels()[0].set_fontweight("bold")
     ax.set_ylim(0, 100)
-    ax.set_ylabel("weight on the 60% device's update\n(mean over rounds and 10 seeds)", color=MUTED, fontsize=11)
+    ax.set_ylabel("weight on the 60% device's update\n(mean over rounds and 10 seeds)", color=SLATE, fontsize=11)
     s.bullets(8.1, 1.95, [
         [("Under our method the 60% device gets ", False),
          (f"{100 * share['superquantile_referee']:.0f}%", True),
@@ -431,7 +507,7 @@ def s_audit(pdf, n):
          (", the worst-off first. When it hurts them, its weight drops to 0.", False)],
         [("Every round's weights and votes are in the audit log and on the dashboard: it cannot "
           "dominate ", False), ("quietly", True), (".", False)],
-    ], width=4.5, size=14, gap=0.22)
+    ], width=4.5, size=14, gap=0.24)
     s.save()
 
 
@@ -441,10 +517,13 @@ def s_demo(pdf):
     if SCREENSHOT.exists():
         ax = s.axes(6.55, 1.7, 6.1, 3.81)
         ax.imshow(plt.imread(SCREENSHOT))
-        ax.set_axis_off()
-        s.text(6.55, 5.62, "The dashboard in bank story mode, round 3 of a real run.", size=9.5, color=MUTED,
+        ax.set_xticks([])
+        ax.set_yticks([])
+        for sp in ax.spines.values():
+            sp.set_color(BORDER)
+        s.text(6.55, 5.62, "The dashboard in bank story mode, round 3 of a real run.", size=9.5, color=SLATE,
                style="italic")
-        s.text(6.55, 5.82, "AG News stands in for customer messages.", size=9.5, color=MUTED, style="italic")
+        s.text(6.55, 5.82, "AG News stands in for customer messages.", size=9.5, color=SLATE, style="italic")
     s.bullets(0.8, 1.85, [
         [("Start a run on the laptop GPU", True), ("; the dashboard follows it round by round "
                                                    "(about 40 s per round).", False)],
@@ -454,7 +533,7 @@ def s_demo(pdf):
         [("Dropout:", True), (" stop one branch's node in the Flower demo; the run carries on, "
                              "and the branch rejoins later.", False)],
         [("Backup:", True), (" a recorded run to replay, plus the 10-seed results tab.", False)],
-    ], width=5.4, size=14, gap=0.2)
+    ], width=5.4, size=14, gap=0.22)
     s.save()
 
 
@@ -470,14 +549,14 @@ def s_limits(pdf):
         "customer messages in the demo story).",
         "Not built yet: the HO-FL baseline, a server-held validation set, a dropout sweep, FedMGDA with "
         "true gradients.",
-    ], width=11.8, size=16, gap=0.2)
+    ], width=11.8, size=16, gap=0.22)
     s.save()
 
 
 def s_impact(pdf):
-    s = Slide(pdf, 14)
+    s = Slide(pdf, 14, "dark")
     s.header("Why it matters", "Impact")
-    s.bullets(0.8, 1.9, [
+    s.bullets(0.8, 1.85, [
         [("Fairness you can measure:", True), (" we optimise for the worst-off device, not the average.", False)],
         [("Every device counts:", True), (" a device that cannot train still shapes the model, for a few "
                                          "forward passes per round.", False)],
@@ -486,13 +565,14 @@ def s_impact(pdf):
         [("Fits real fleets:", True), (" bank branches, clinics, retail stores, where only a few sites have "
                                       "a GPU.", False)],
         [("Next step:", True), (" run it on real customer-query data, such as BANKING77.", False)],
-    ], width=11.8, size=17, gap=0.24)
-    s.box(0.8, 5.55, 11.7, 0.8, CARD)
-    s.text(1.1, 5.8, "\"Federated learning listens to the devices with the most data. "
-                     "We let every device vote on what the model learns.\"", size=15, color=TEAL, weight="bold")
+    ], width=11.8, size=17, gap=0.22, color="#CBD5E1", bold_color=s.t["fg"])
+    s.rect(0.8, 5.35, 0.07, 0.95, AMBER_LT)
+    s.rich(1.15, 5.4, [("\"Federated learning listens to the devices with the most data. "
+                        "We let every device vote on what the model learns.\"", True)], 11.2, size=17,
+           family=SERIF, bold_weight="semibold", leading=1.3)
     label = "Run it yourself (GPU or CPU, copy-paste setup):"
-    s.text(0.8, 6.62, label, size=12, color=MUTED)
-    link = s.text(0.8 + s.width(label + " ", 12), 6.62, QUICKSTART_URL, size=12, color=TEAL, weight="bold")
+    s.text(0.8, 6.62, label, size=12, color=s.t["muted"])
+    link = s.text(0.8 + s.width(label + " ", 12), 6.64, QUICKSTART_URL, size=11, color=AMBER_LT, family=MONO)
     link.set_url(QUICKSTART_URL)
     s.save()
 
@@ -500,8 +580,8 @@ def s_impact(pdf):
 def notes_page(pdf, title, sections, columns=2):
     """A text page: [(heading, body), ...] flowed down ``columns`` columns."""
     s = Slide(pdf, None)
-    s.rect(0, 0, W, 0.07, TEAL)
-    s.text(0.6, 0.35, title, size=20, weight="bold")
+    s.rect(0.6, 0.3, 0.32, 0.045, GOLD)
+    s.text(0.6, 0.42, title, size=20, weight="semibold", family=SERIF)
     col_w = (W - 1.2 - 0.4 * (columns - 1)) / columns
     bottom = H - 0.3
     x, y, col = 0.6, 1.0, 0
@@ -516,7 +596,7 @@ def notes_page(pdf, title, sections, columns=2):
             end = s.rich(x, y + 0.24, [(body, False)], col_w, size=9.5, leading=1.32)
         if end > bottom:
             sys.exit(f"notes page {title!r} overflows at {head!r}; split it")
-        s.text(x, y, head, size=11.5, color=TEAL, weight="bold")
+        s.text(x, y, head, size=11.5, color=GOLD, weight="bold")
         y = end + 0.14
     s.save()
 
