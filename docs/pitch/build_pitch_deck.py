@@ -30,6 +30,7 @@ TEAL, INK, MUTED = "#0F6E6E", "#1B1F24", "#5B6470"
 CARD, CARD2, GREY, WARN = "#E8F2F1", "#D3E9E7", "#9CA3AF", "#B85C1E"
 W, H = 13.333, 7.5  # inches, 16:9
 FOOTER = "Referee Devices  ·  Ember Syndicate  ·  Perceptron 2026"
+QUICKSTART_URL = "https://github.com/Mramaran/perceptron-fl/blob/main/docs/QUICKSTART.md"
 
 ARM_LABEL = {
     "superquantile_referee": "Ours (B)",
@@ -489,6 +490,10 @@ def s_impact(pdf):
     s.box(0.8, 5.55, 11.7, 0.8, CARD)
     s.text(1.1, 5.8, "\"Federated learning listens to the devices with the most data. "
                      "We let every device vote on what the model learns.\"", size=15, color=TEAL, weight="bold")
+    label = "Run it yourself (GPU or CPU, copy-paste setup):"
+    s.text(0.8, 6.62, label, size=12, color=MUTED)
+    link = s.text(0.8 + s.width(label + " ", 12), 6.62, QUICKSTART_URL, size=12, color=TEAL, weight="bold")
+    link.set_url(QUICKSTART_URL)
     s.save()
 
 
@@ -587,8 +592,9 @@ def notes(pdf, n):
         ("Before the finals", "Decide who presents which part (about 7 minutes plus demo; confirm the official time "
          "limit). Rehearse the demo three times on the presentation laptop with the network off. Practise each answer "
          "on the previous page in under 30 seconds."),
-        ("Demo laptop", "git pull on main; run the tests once (about 2.5 minutes); start the dashboard; record one full "
-         "5-round run as the backup and keep its folder in runs/. Open the dashboard with ?story=bank."),
+        ("Demo laptop", "git pull on main; set up with docs/QUICKSTART.md (GPU or CPU path); run the tests once (about "
+         "2-3 minutes); start the dashboard; record one full 5-round run as the backup and keep its folder in runs/. "
+         "Open the dashboard with ?story=bank. On a CPU-only laptop, replay a run recorded on a GPU machine."),
         ("Numbers to know by heart", f"Accuracy ours {acc_b:.1f}% vs FedAvg {acc_f:.1f}%. Against textbook "
          f"superquantile: {m['wins']['superquantile']} of 10. Against uniform: {m['wins']['uniform']} of 10. Against "
          f"FedAvg: {m['wins']['fedavg']} of 10. Weight on the 60% device: {big:.0f}%."),
