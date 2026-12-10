@@ -2,6 +2,7 @@
 
 This guide takes a fresh machine to a working install, with or without an NVIDIA GPU, and
 shows what to run on each. For the experiments in depth, read `docs/RUNNING.md`.
+For the short copy-paste version, use [`QUICKSTART.md`](QUICKSTART.md).
 
 ## 0. Which path is yours
 
@@ -154,8 +155,8 @@ source .venv/bin/activate
 HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1 .venv/bin/python -m pytest -q
 ```
 
-Expected: `405 passed` in about 2.5 minutes (one test may show as skipped on machines
-other than the one that recorded the golden fixture). The tests use a tiny model on the CPU,
+Expected: about `412 passed, 1 skipped` in 2-3 minutes (the skipped one is a golden test that only runs
+on the torch build and platform its fixture was recorded with). The tests use a tiny model on the CPU,
 so the result is the same on both paths.
 
 ## 6. Run it

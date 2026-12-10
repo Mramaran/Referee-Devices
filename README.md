@@ -5,6 +5,9 @@ score the trainers' proposals and a mixing program protects the worst-off device
 This repository holds the round engine, the Flower app and the pilot that decides whether
 the project continues with referee mixing.
 
+**Just want to set it up and run it?** Follow [`docs/QUICKSTART.md`](docs/QUICKSTART.md):
+copy-paste steps for a GPU or a CPU-only machine, from clone to a live run and the dashboard.
+
 Details of every step: `docs/superpowers/plans/2026-11-21-referee-devices-phase1.md`
 (the plan) and `docs/superpowers/specs/2026-11-21-referee-devices-v2-design.md` (the design).
 
