@@ -257,7 +257,12 @@ written. Other controls:
   same seed (`--arm fedavg --name jury1_fedavg`).
 - **Replay** steps through a finished run from round 0; the slider and the left/right arrow
   keys move one round at a time.
-- A link can preselect runs: `http://127.0.0.1:8765/?run=jury1&compare=jury1_fedavg`.
+- **Bank story** relabels the page as one bank with eight branches: Head office (the 60% site)
+  and three regional hubs train; four town and rural branches only judge on a basic PC; the
+  worst-off device becomes "served worst". It only changes labels and text. Every number is the
+  same, and a banner states that AG News stands in for customer messages. Click it again for
+  the plain device view.
+- A link can preselect runs and the story: `http://127.0.0.1:8765/?run=jury1&compare=jury1_fedavg&story=bank`.
 
 On a CPU-only laptop, copy a run folder made on a GPU machine (for example `runs/jury1/`)
 into `runs/` and replay it. Copy the whole folder; the dashboard only reads it.

@@ -125,7 +125,7 @@ def load_state(run_dir: Path) -> dict:
         "name": cfg.get("name", run_dir.name),
         "config": {k: cfg.get(k) for k in (
             "arm", "seed", "n_trainers", "n_infer_only", "rounds", "infer_quant",
-            "score_batch", "lr", "tail_frac", "lam")},
+            "score_batch", "lr", "tail_frac", "lam", "big_share")},
         "n_devices": n_devices,
         "roles": ["trainer" if i < n_trainers else "referee" for i in range(n_devices)],
         "rounds": rounds,

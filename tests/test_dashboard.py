@@ -19,7 +19,7 @@ def _run(base: Path, name="r", rounds=2, finished=False, partial_tail=False):
     d.mkdir(parents=True)
     (d / "config.json").write_text(json.dumps(
         {"name": name, "arm": "superquantile_referee", "seed": 200, "n_trainers": 2,
-         "n_infer_only": 2, "rounds": rounds, "infer_quant": "4bit"}))
+         "n_infer_only": 2, "rounds": rounds, "infer_quant": "4bit", "big_share": 0.6}))
     lines = [json.dumps({"round": r, "seconds": 1.0,
                          "test_loss": [1.0 - 0.1 * r, 0.5, 2.0 - 0.5 * r, 0.7],
                          "test_acc": [0.5 + 0.1 * r, 0.8, 0.4, 0.7]}) for r in range(rounds + 1)]
@@ -44,6 +44,7 @@ def test_load_state_rounds_mix_and_worst(tmp_path):
     st = db.load_state(_run(tmp_path, finished=True))
     assert st["status"] == "finished" and st["rounds_total"] == 2 and st["rounds_done"] == 2
     assert st["roles"] == ["trainer", "trainer", "referee", "referee"]
+    assert st["config"]["big_share"] == 0.6  # shown on the big-data site's card
     r0, r1 = st["rounds"][0], st["rounds"][1]
     assert "mix" not in r0  # round 0 is the starting model, nothing mixed
     assert r0["worst_device"] == 2 and r0["worst_loss"] == 2.0
