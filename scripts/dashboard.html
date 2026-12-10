@@ -47,7 +47,8 @@
          border-top: 4px solid var(--trainer); transition: background .3s; }
   .dev.referee { border-top-color: var(--referee); }
   .dev.worst { background: var(--bad-bg); border-color: var(--bad); }
-  .dev .role { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; }
+  .dev .name { font-size: 14px; font-weight: 700; }
+  .dev .role { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; }
   .dev.trainer .role { color: var(--trainer); } .dev.referee .role { color: var(--referee); }
   .dev .acc { font-size: 26px; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.1; }
   .dev .meta { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
@@ -74,6 +75,10 @@
   .figs figure { margin: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px; }
   .figs img { width: 100%; height: auto; display: block; }
   .figs figcaption { font-size: 13px; color: var(--muted); margin-top: 6px; }
+  .banner { background: #eef3ff; border: 1px solid #c9d7fb; border-radius: 10px; padding: 12px 16px;
+            margin-bottom: 16px; font-size: 14px; }
+  .banner .standin { display: block; margin-top: 6px; font-size: 13px; color: var(--muted); }
+  .dev .note { font-size: 11px; color: var(--muted); }
   .err { background: var(--bad-bg); color: #7a2a10; padding: 8px 12px; border-radius: 8px; margin-bottom: 12px; display: none; }
   @media (max-width: 1100px) { .grid, .charts, .steps { grid-template-columns: 1fr; } }
 </style>
@@ -85,6 +90,7 @@
   <label>Run <select id="runSel"></select></label>
   <label>Compare with <select id="cmpSel"><option value="">none</option></select></label>
   <span id="status" class="pill starting">-</span>
+  <button id="storyBtn" title="Relabel the sites as bank branches; every number stays the same">Bank story</button>
   <span class="spacer"></span>
   <span id="cfg" class="sub" style="margin:0"></span>
 </header>
@@ -93,10 +99,18 @@
 <div id="err" class="err"></div>
 
 <section id="live">
+  <div id="storyBanner" class="banner" hidden>
+    <b>Scenario: one bank, eight branches.</b> The bank wants one AI model that reads incoming customer
+    messages and sends each to the right team, while no branch ever sends its customers' messages to a
+    central server. Head office and three regional hubs have GPUs and can train; four small branches have
+    only a basic PC that runs a compressed copy, so they judge.
+    <span class="standin">Stand-in data: a public news dataset with 4 categories (AG News) plays the role of
+    customer messages. Every number on this page is from a real run.</span>
+  </div>
   <div class="steps">
-    <div class="step"><b>1 · Trainers propose</b><span>Devices with enough compute fine-tune the shared model on their own data and send an update.</span></div>
-    <div class="step"><b>2 · Every device scores</b><span>Each device, including the inference-only referees, measures how much each update would lower its own loss.</span></div>
-    <div class="step"><b>3 · Mixer protects the worst-off</b><span>The updates are weighted so the devices doing worst gain the most, instead of a plain average.</span></div>
+    <div class="step"><b data-k="s1h"></b><span data-k="s1"></span></div>
+    <div class="step"><b data-k="s2h"></b><span data-k="s2"></span></div>
+    <div class="step"><b data-k="s3h"></b><span data-k="s3"></span></div>
   </div>
 
   <div class="roundbar">
@@ -108,27 +122,26 @@
 
   <div class="grid">
     <div class="panel">
-      <h2>Devices: test accuracy on their own data</h2>
-      <p class="sub">Red marks the worst-off device (highest test loss). The change is measured from round 0.</p>
+      <h2 data-k="devH"></h2>
+      <p class="sub" data-k="devSub"></p>
       <div id="devices" class="devices"></div>
     </div>
     <div class="panel">
-      <h2>Referee score table and the mix</h2>
-      <p class="sub" id="scoreSub">Each row is a device; each column is one trainer's update. A cell is the loss
-        reduction that device measured for that update (positive helps, negative hurts).</p>
+      <h2 data-k="scH"></h2>
+      <p class="sub" data-k="scSub"></p>
       <div id="scores"></div>
     </div>
   </div>
 
   <div class="charts">
     <div class="panel">
-      <h2>Worst-off device: test loss</h2>
-      <p class="sub">The quantity the method protects. Lower is better.</p>
+      <h2 data-k="wH"></h2>
+      <p class="sub" data-k="wSub"></p>
       <div id="chartWorst"></div>
     </div>
     <div class="panel">
-      <h2>Accuracy: average and worst device</h2>
-      <p class="sub">Solid: average over all devices. Thin: the lowest device.</p>
+      <h2 data-k="aH"></h2>
+      <p class="sub" data-k="aSub"></p>
       <div id="chartAcc"></div>
     </div>
   </div>
@@ -154,6 +167,67 @@ const FIG_CAPTIONS = {
   "extra_device0_share.png": "Weight given to the big-data trainer under each method (figures count devices from 0: it is Device 1 on the live page).",
 };
 const FIG_ORDER = Object.keys(FIG_CAPTIONS);
+
+// Story mode only relabels; every number shown comes from the run files either way.
+const TEXT = {
+  plain: {
+    s1h: "1 · Trainers propose", s1: "Devices with enough compute fine-tune the shared model on their own data and send an update.",
+    s2h: "2 · Every device scores", s2: "Each device, including the inference-only referees, measures how much each update would lower its own loss.",
+    s3h: "3 · Mixer protects the worst-off", s3: "The updates are weighted so the devices doing worst gain the most, instead of a plain average.",
+    devH: "Devices: test accuracy on their own data",
+    devSub: "Red marks the worst-off device (highest test loss). The change is measured from round 0.",
+    scH: "Referee score table and the mix",
+    scSub: "Each row is a device; each column is one trainer's update. A cell is the loss reduction that device measured for that update (positive helps, negative hurts).",
+    wH: "Worst-off device: test loss", wSub: "The quantity the method protects. Lower is better.",
+    aH: "Accuracy: average and worst device", aSub: "Solid: average over all devices. Thin: the lowest device.",
+    worstTag: "WORST-OFF", rowHead: "scored by ↓ / update from →", absent: "absent",
+    trainer: "trainer", referee: "referee", own: "a trainer does not score its own update",
+    noMix: "Round 0 is the starting model: nothing has been proposed or mixed yet. Move to round 1.",
+    legendHelps: "update helps this device", legendHurts: "update hurts this device",
+    avg: "average", low: "worst",
+  },
+  bank: {
+    s1h: "1 · Big sites train", s1: "Head office and the regional hubs fine-tune the shared model on their own customers' messages and send only the update.",
+    s2h: "2 · Every branch judges", s2: "Each branch, even the small ones that cannot train, checks on its own messages whether each update makes the model better or worse for its customers.",
+    s3h: "3 · Protect the worst-served branch", s3: "Updates are weighted so the branches the model serves worst gain the most. Customer messages never leave a branch.",
+    devH: "Branches: how well the model routes their customers' messages",
+    devSub: "Red marks the branch the model serves worst right now. The change is measured from round 0.",
+    scH: "Every branch's vote on every update, and the mix",
+    scSub: "Each row is a branch; each column is one training site's update. A cell is how much that update lowers the branch's error on its own messages (positive helps, negative hurts).",
+    wH: "Worst-served branch: test loss", wSub: "The quantity the method protects. Lower is better.",
+    aH: "Routing accuracy: all branches and the worst one", aSub: "Solid: average over all branches. Thin: the worst branch.",
+    worstTag: "SERVED WORST", rowHead: "voted by ↓ / update from →", absent: "offline",
+    trainer: "trains + judges", referee: "judges only · basic PC", own: "a site does not judge its own update",
+    noMix: "Round 0 is the starting model: no site has sent an update yet. Move to round 1.",
+    legendHelps: "update helps this branch", legendHurts: "update hurts this branch",
+    avg: "average", low: "worst branch",
+  },
+};
+const BANK_TRAINERS = ["Head office", "Regional hub North", "Regional hub South", "Regional hub West",
+                       "Regional hub East", "Regional hub Central"];
+const BANK_JUDGES = ["Town branch A", "Town branch B", "Rural branch C", "Rural branch D",
+                     "Rural branch E", "Rural branch F", "Rural branch G", "Rural branch H"];
+S.story = new URLSearchParams(location.search).get("story") === "bank";
+const T = (k) => TEXT[S.story ? "bank" : "plain"][k];
+
+function siteName(i, st) {
+  if (!S.story) return `Device ${i + 1}`;
+  const nt = st.config.n_trainers;
+  const list = i < nt ? BANK_TRAINERS : BANK_JUDGES, j = i < nt ? i : i - nt;
+  return list[j] ?? `${i < nt ? "Training site" : "Branch"} ${j + 1}`;
+}
+const roleName = (role) => role === "trainer" ? T("trainer") : T("referee");
+
+function applyStory() {
+  for (const e of document.querySelectorAll("[data-k]")) e.textContent = T(e.dataset.k);
+  $("storyBanner").hidden = !S.story;
+  $("storyBtn").classList.toggle("on", S.story);
+  $("storyBtn").textContent = S.story ? "Bank story: on" : "Bank story";
+  document.querySelector("h1").textContent = S.story ? "Referee Devices · bank branches" : "Referee Devices";
+  const u = new URL(location.href);
+  if (S.story) u.searchParams.set("story", "bank"); else u.searchParams.delete("story");
+  history.replaceState(null, "", u);
+}
 
 function el(tag, attrs = {}, ...kids) {
   const e = document.createElement(tag);
@@ -234,10 +308,10 @@ function render() {
      S.cmpState && series(S.cmpState, x => x.worst_loss, "#6b7280", 2, true, S.cmpState.name)].filter(Boolean),
     r.round, { yFmt: v => v.toFixed(2), xMax: st.rounds_total }));
   $("chartAcc").replaceChildren(lineChart(
-    [series(st, x => x.mean_acc, "var(--good)", 2.5, false, "average · " + st.name),
-     series(st, x => x.min_acc, "var(--good)", 1.2, false, "worst · " + st.name),
-     S.cmpState && series(S.cmpState, x => x.mean_acc, "#6b7280", 2, true, "average · " + S.cmpState.name),
-     S.cmpState && series(S.cmpState, x => x.min_acc, "#6b7280", 1.2, true, "worst · " + S.cmpState.name)].filter(Boolean),
+    [series(st, x => x.mean_acc, "var(--good)", 2.5, false, `${T("avg")} · ${st.name}`),
+     series(st, x => x.min_acc, "var(--good)", 1.2, false, `${T("low")} · ${st.name}`),
+     S.cmpState && series(S.cmpState, x => x.mean_acc, "#6b7280", 2, true, `${T("avg")} · ${S.cmpState.name}`),
+     S.cmpState && series(S.cmpState, x => x.min_acc, "#6b7280", 1.2, true, `${T("low")} · ${S.cmpState.name}`)].filter(Boolean),
     r.round, { yFmt: v => (100 * v).toFixed(0) + "%", xMax: st.rounds_total }));
 }
 
@@ -247,12 +321,16 @@ function renderDevices(st, r) {
     const acc = r.test_acc[i], loss = r.test_loss[i];
     const d = (acc != null && r0.test_acc[i] != null) ? acc - r0.test_acc[i] : null;
     const isWorst = i === r.worst_device;
+    const share = i === 0 && st.config.big_share != null
+      ? `holds ${Math.round(100 * st.config.big_share)}% of all ${S.story ? "messages" : "training data"}` : null;
     return el("div", { class: `dev ${role}${isWorst ? " worst" : ""}` },
-      el("div", { class: "role" }, `Device ${i + 1} · ${role === "trainer" ? "trainer" : "referee"}`),
+      el("div", { class: "name" }, siteName(i, st)),
+      el("div", { class: "role" }, roleName(role)),
+      share ? el("div", { class: "note" }, share) : null,
       el("div", { class: "acc" }, pct(acc)),
       el("div", { class: "meta" }, `loss ${num(loss)} `,
         d == null || r.round === 0 ? "" : el("span", { class: d >= 0 ? "up" : "down" }, `${d >= 0 ? "▲" : "▼"} ${(100 * Math.abs(d)).toFixed(1)} pts`)),
-      isWorst ? el("span", { class: "tag" }, "WORST-OFF") : null);
+      isWorst ? el("span", { class: "tag" }, T("worstTag")) : null);
   });
   $("devices").replaceChildren(...cards);
 }
@@ -268,22 +346,21 @@ function renderScores(st, r) {
   const box = $("scores");
   if (!r.mix) {
     box.replaceChildren(el("div", { class: "empty" },
-      r.round === 0 ? "Round 0 is the starting model: nothing has been proposed or mixed yet. Move to round 1."
-                    : "No mixing record for this round."));
+      r.round === 0 ? T("noMix") : "No mixing record for this round."));
     return;
   }
   const m = r.mix, K = m.w.length;
   const owner = m.owner.length === K ? m.owner : [...Array(K).keys()];
   let maxAbs = 0.05;
   for (const row of m.gains) for (const g of row) if (g != null && g > -900) maxAbs = Math.max(maxAbs, Math.abs(g));
-  const head = el("tr", {}, el("th", { class: "rowh" }, "scored by ↓ / update from →"),
-    ...owner.map(o => el("th", {}, `Device ${o + 1}`)));
+  const head = el("tr", {}, el("th", { class: "rowh" }, T("rowHead")),
+    ...owner.map(o => el("th", {}, siteName(o, st))));
   const used = new Set(m.used_rows.length ? m.used_rows : st.roles.map((_, i) => i));
   const rows = m.gains.map((row, i) => el("tr", {},
     el("th", { class: "rowh", style: `color:var(--${st.roles[i]})${used.has(i) ? "" : ";opacity:.45"}` },
-      `Device ${i + 1} · ${st.roles[i] === "trainer" ? "trainer" : "referee"}${m.present[i] === false ? " (absent)" : ""}`),
+      `${siteName(i, st)}${S.story ? "" : " · " + roleName(st.roles[i])}${m.present[i] === false ? ` (${T("absent")})` : ""}`),
     ...row.map((g, k) => owner[k] === i
-      ? el("td", { class: "own", title: "a trainer does not score its own update" }, "own")
+      ? el("td", { class: "own", title: T("own") }, "own")
       : el("td", { style: `background:${cellColor(g, maxAbs)};color:${g != null && Math.abs(g) / maxAbs > 0.55 ? "#fff" : "inherit"}`,
                    title: g == null ? "no score" : `gain ${g.toFixed(4)} ± ${(m.se[i]?.[k] ?? 0).toFixed(4)} (standard error)` },
           g == null ? "–" : g <= -900 ? "broken" : (g >= 0 ? "+" : "") + g.toFixed(2)))));
@@ -293,8 +370,8 @@ function renderScores(st, r) {
       return el("td", {}, el("div", { class: "wbar" }, el("i", { style: `width:${(100 * p).toFixed(1)}%` }), el("span", {}, (100 * p).toFixed(0) + "%"))); }));
   const table = el("table", { class: "scores" }, el("thead", {}, head), el("tbody", {}, ...rows, wrow));
   const legend = el("div", { class: "legend" },
-    el("span", {}, el("i", { class: "sw", style: "background:rgba(17,128,106,.8)" }), "update helps this device"),
-    el("span", {}, el("i", { class: "sw", style: "background:rgba(196,66,26,.8)" }), "update hurts this device"),
+    el("span", {}, el("i", { class: "sw", style: "background:rgba(17,128,106,.8)" }), T("legendHelps")),
+    el("span", {}, el("i", { class: "sw", style: "background:rgba(196,66,26,.8)" }), T("legendHurts")),
     el("span", {}, el("i", { class: "sw", style: "background:#f0f2f5" }), "own update (not scored)"));
   const notes = [];
   if (m.no_update) notes.push("No update this round: the mixer kept the previous model.");
@@ -355,6 +432,7 @@ $("playBtn").addEventListener("click", () => {
 });
 $("runSel").addEventListener("change", e => { stopPlay(); S.run = e.target.value; setFollow(true); refresh(); });
 $("cmpSel").addEventListener("change", e => { S.cmp = e.target.value; refresh(); });
+$("storyBtn").addEventListener("click", () => { S.story = !S.story; applyStory(); render(); });
 document.addEventListener("keydown", e => {
   if (e.target.tagName === "SELECT") return;
   const n = S.state ? S.state.rounds.length : 0;
@@ -371,6 +449,7 @@ for (const [btn, show] of [["tabLive", "live"], ["tabResults", "results"]]) {
 }
 
 (async () => {
+  applyStory();
   try { await loadRuns(); } catch (e) { showErr("Dashboard server not reachable: " + e.message); }
   await refresh();
   setInterval(async () => { if (S.follow && !S.playTimer) { try { await loadRuns(); } catch (_) {} await refresh(); } }, 2000);
