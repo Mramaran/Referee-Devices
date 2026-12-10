@@ -36,7 +36,8 @@ uv pip install --python .venv/bin/python --no-deps -e ".[dev]"
 ```
 
 CPU-only laptops: the CPU build of the locked torch version first, then the rest of the
-lock without torch, triton, `nvidia-*` and `cuda-*` (the filtered copy goes into the
+lock without torch, triton, `nvidia-*`, `cuda-*` and `bitsandbytes` (CUDA-only; importing it
+with CPU torch crashes the tests; the filtered copy goes into the
 git-ignored `.venv/`), all with `--no-deps` so nothing pulls the CUDA wheels back in (the
 lock is a complete dependency set, so nothing is missing):
 
@@ -45,7 +46,7 @@ git clone <repo-url> && cd <repo>
 uv venv --python 3.11 .venv
 uv pip install --python .venv/bin/python --no-deps "$(grep -E '^torch==' requirements.lock.txt)" \
     --index-url https://download.pytorch.org/whl/cpu
-grep -vE '^(torch==|triton==|nvidia-|cuda-)' requirements.lock.txt > .venv/requirements.cpu.txt
+grep -vE '^(torch==|triton==|nvidia-|cuda-|bitsandbytes==)' requirements.lock.txt > .venv/requirements.cpu.txt
 uv pip install --python .venv/bin/python --no-deps -r .venv/requirements.cpu.txt
 uv pip install --python .venv/bin/python --no-deps -e ".[dev]"
 # checks: expect 0 and None

@@ -1,0 +1,10 @@
+{
+  "big_device_share": {
+    "superquantile_referee": 0.823084300526307,
+    "uniform": 0.25,
+    "fedavg": 0.795214548543983,
+    "referee_trainers_only": 0.17560477928125084,
+    "superquantile": 0.325
+  },
+  "source": "runs/main/<arm>_s<seed>/audit.jsonl own_weight[0]; mean over rounds, then over seeds 0-9"
+}

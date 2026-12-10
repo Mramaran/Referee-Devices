@@ -101,14 +101,14 @@ for CUDA 13: update it, or switch to path B in a fresh `.venv`.
 
 Installing the lock unchanged would pull about 4 GB of CUDA libraries you can't use. Install
 the CPU build of the same torch version, then the rest of the lock without the CUDA
-packages:
+packages and `bitsandbytes` (CUDA-only: importing it with CPU torch crashes the tests):
 
 ```bash
 uv pip install --python .venv/bin/python --no-deps "$(grep -E '^torch==' requirements.lock.txt)" --index-url https://download.pytorch.org/whl/cpu
 ```
 
 ```bash
-grep -vE '^(torch==|triton==|nvidia-|cuda-)' requirements.lock.txt > .venv/requirements.cpu.txt
+grep -vE '^(torch==|triton==|nvidia-|cuda-|bitsandbytes==)' requirements.lock.txt > .venv/requirements.cpu.txt
 ```
 
 ```bash
@@ -292,6 +292,7 @@ into `runs/` and replay it. Copy the whole folder; the dashboard only reads it.
 | `nvidia-smi: command not found` on a GPU machine | Install the NVIDIA driver (Windows driver for WSL). Or take path B. |
 | `torch.cuda.is_available()` is `False` after path A | Driver older than CUDA 13: update it, or redo the install with path B in a fresh `.venv`. |
 | `quant='4bit' requires CUDA (bitsandbytes)` | You are on CPU. Add `--infer-quant fp32` (and `CUDA_VISIBLE_DEVICES=""`). |
+| `AttributeError: module 'torch._C' has no attribute '_cuda_getCurrentRawStream'` in the tests | `bitsandbytes` is installed next to CPU torch. Remove it: `uv pip uninstall --python .venv/bin/python bitsandbytes`. |
 | CUDA out of memory | Close other GPU programs; or lower `--score-batch` to 128 (results then differ from the published setting). |
 | The run tries to download, or the dataset version differs | Run section 4 once with internet, then keep the `HF_*_OFFLINE=1` prefix. |
 | `cannot check out 8fb6017` in the golden test | Shallow clone: `git fetch --unshallow`. |
