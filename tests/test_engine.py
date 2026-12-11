@@ -102,6 +102,13 @@ def test_run_script_parses_flags_and_config(tmp_path):
     assert mod.parse_config(["--config", str(p)]) == cfg
 
 
+
+def test_run_script_drop_flag(tmp_path):
+    mod = _load_script("run")
+    cfg = mod.parse_config(["--name", "x", "--seed", "200", "--n-trainers", "4", "--n-infer-only", "4",
+                            "--rounds", "15", "--drop", "3:6-9"])
+    assert cfg.drop == "3:6-9" and cfg.absent(7) == frozenset({2})
+
 # ---- fixed monitor batch: excess, realised, verify ----
 
 @pytest.mark.parametrize("arm", ["referee", "uniform"])

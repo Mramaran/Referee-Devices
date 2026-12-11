@@ -19,6 +19,38 @@ def rows_for_arm(arm: str, n_trainers: int) -> slice:
     return slice(0, n_trainers) if arm == "referee_trainers_only" else slice(None)
 
 
+def parse_drop(s: str, n_devices: int, n_trainers: int, rounds: int) -> dict[int, frozenset[int]]:
+    """Scripted outage: ``"DEVICE:FIRST-LAST,DEVICE:ROUND,..."`` -> {round: 0-based absent devices}.
+
+    Devices are numbered 1..n_devices as on the dashboard; rounds are inclusive and must lie in
+    2..rounds. Overlapping entries merge. Only rounds with someone absent appear in the result.
+    """
+    absent: dict[int, set[int]] = {}
+    for raw in s.split(","):
+        entry = raw.strip()
+        if not entry:
+            continue
+        dev, sep, span = entry.partition(":")
+        first, dash, last = span.partition("-")
+        try:
+            dev_n, lo = int(dev), int(first)
+            hi = int(last) if dash else lo
+        except ValueError:
+            raise ValueError(f"drop entry {entry!r}: expected DEVICE:FIRST-LAST or DEVICE:ROUND") from None
+        if not sep:
+            raise ValueError(f"drop entry {entry!r}: expected DEVICE:FIRST-LAST or DEVICE:ROUND")
+        if not 1 <= dev_n <= n_devices:
+            raise ValueError(f"drop entry {entry!r}: device must be 1..{n_devices}")
+        if not 2 <= lo <= hi <= rounds:
+            raise ValueError(f"drop entry {entry!r}: rounds must satisfy 2 <= FIRST <= LAST <= {rounds}")
+        for r in range(lo, hi + 1):
+            absent.setdefault(r, set()).add(dev_n - 1)
+    for r, devs in sorted(absent.items()):
+        if all(i in devs for i in range(n_trainers)):
+            raise ValueError(f"drop {s!r}: round {r} has no trainer present")
+    return {r: frozenset(devs) for r, devs in sorted(absent.items())}
+
+
 def full_step(arm: str) -> bool:
     """True for arms whose linear program forces ``sum(w) = 1`` (never a zero update)."""
     return arm == "superquantile_referee"
@@ -47,6 +79,7 @@ class RunConfig:
     max_test: int = 4000
     out_dir: str = "runs"
     mu: float = 0.0  # FedProx proximal weight; only for arm "fedprox"
+    drop: str = ""  # scripted outage, see parse_drop; "" = every device present every round
 
     def __post_init__(self):
         if self.arm not in ARMS:
@@ -67,16 +100,24 @@ class RunConfig:
             if len(self.local_steps) != self.n_trainers:
                 raise ValueError(f"local_steps has {len(self.local_steps)} entries, expected one "
                                  f"per trainer ({self.n_trainers})")
+        parse_drop(self.drop, self.n_devices, self.n_trainers, self.rounds)
+
+    def absent(self, r: int) -> frozenset[int]:
+        """0-based devices offline in round ``r`` under ``drop`` (empty when none)."""
+        return parse_drop(self.drop, self.n_devices, self.n_trainers, self.rounds).get(r, frozenset())
 
     @property
     def n_devices(self) -> int:
         return self.n_trainers + self.n_infer_only
 
     def as_dict(self) -> dict:
-        """All fields; ``mu`` is left out when 0 so configs of the older arms stay byte-identical."""
+        """All fields; ``mu`` (when 0) and ``drop`` (when "") are left out so older configs stay
+        byte-identical."""
         d = asdict(self)
         if d["mu"] == 0:
             del d["mu"]
+        if d["drop"] == "":
+            del d["drop"]
         return d
 
     def to_json(self, path) -> None:
