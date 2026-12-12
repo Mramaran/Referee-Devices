@@ -22,6 +22,12 @@ ROOT = Path(__file__).resolve().parents[1]
 PAGE = Path(__file__).with_name("dashboard.html")
 FIGURES_DIR = ROOT / "docs" / "midway" / "figures"
 MAX_LINES = 10_000  # bound on rows read from one jsonl file
+# committed 10-seed results behind the Evidence view (the same files the pitch deck reads)
+SUMMARY_FILES: dict[str, Path] = {
+    "main": ROOT / "docs" / "midway" / "main_summary.json",
+    "extra": ROOT / "docs" / "midway" / "extra_summary.json",
+    "deck": ROOT / "docs" / "pitch" / "deck_numbers.json",
+}
 
 
 def _finite(x):
@@ -125,7 +131,7 @@ def load_state(run_dir: Path) -> dict:
         "name": cfg.get("name", run_dir.name),
         "config": {k: cfg.get(k) for k in (
             "arm", "seed", "n_trainers", "n_infer_only", "rounds", "infer_quant",
-            "score_batch", "lr", "tail_frac", "lam", "big_share")},
+            "score_batch", "lr", "tail_frac", "lam", "big_share", "drop")},
         "n_devices": n_devices,
         "roles": ["trainer" if i < n_trainers else "referee" for i in range(n_devices)],
         "rounds": rounds,
@@ -133,6 +139,17 @@ def load_state(run_dir: Path) -> dict:
         "rounds_total": total,
         "status": "finished" if finished else ("running" if rounds else "starting"),
     }
+
+
+def load_summary() -> dict:
+    """The committed summaries the Evidence view draws; a missing file is FileNotFoundError."""
+    loaded = {}
+    for key, path in SUMMARY_FILES.items():
+        if not path.is_file():
+            raise FileNotFoundError(f"missing {path}")
+        loaded[key] = json.loads(path.read_text(encoding="utf-8"))
+    return {"main": loaded["main"], "extra": loaded["extra"],
+            "share": loaded["deck"].get("big_device_share", {})}
 
 
 def list_runs(runs_dir: Path, limit: int = 500) -> list[dict]:
@@ -198,6 +215,8 @@ def make_handler(runs_dir: Path):
                                 "figures": sorted(p.name for p in FIGURES_DIR.glob("*.png"))})
                 elif url.path == "/api/state":
                     self._json(load_state(resolve_run(runs_dir, q.get("run", [""])[0])))
+                elif url.path == "/api/summary":
+                    self._json(load_summary())
                 elif url.path.startswith("/figures/"):
                     p = resolve_figure(url.path.removeprefix("/figures/"))
                     self._send(HTTPStatus.OK, p.read_bytes(),

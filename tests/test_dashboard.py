@@ -124,3 +124,59 @@ def test_server_endpoints(tmp_path):
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def _serve(runs_dir):
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), db.make_handler(runs_dir))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv, f"http://127.0.0.1:{srv.server_address[1]}"
+
+
+def _get(url):
+    try:
+        with urllib.request.urlopen(url) as r:
+            return r.status, json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read())
+
+
+def test_summary_endpoint_serves_committed_files(tmp_path):
+    srv, base = _serve(tmp_path)
+    try:
+        status, body = _get(base + "/api/summary")
+    finally:
+        srv.shutdown()
+        srv.server_close()
+    assert status == 200
+    assert body["main"]["wins"]["superquantile"] == 7
+    assert round(body["share"]["superquantile_referee"], 3) == 0.823
+    assert "b_vs" in body["extra"]
+
+
+def test_summary_endpoint_missing_file_is_404(tmp_path, monkeypatch):
+    monkeypatch.setitem(db.SUMMARY_FILES, "main", tmp_path / "nope.json")
+    srv, base = _serve(tmp_path)
+    try:
+        status, body = _get(base + "/api/summary")
+    finally:
+        srv.shutdown()
+        srv.server_close()
+    assert status == 404 and "missing" in body["error"]
+
+
+def test_load_state_keeps_absent_device(tmp_path):
+    d = _run(tmp_path, rounds=3)
+    lines = [json.loads(x) for x in (d / "audit.jsonl").read_text().splitlines()]
+    for x in lines:
+        if x["round"] == 2 and "w" in x:
+            x.update(present=[True, False, True, True], owner=[0], w=[1.0])
+    (d / "audit.jsonl").write_text("\n".join(json.dumps(x) for x in lines))
+    mix = db.load_state(d)["rounds"][2]["mix"]
+    assert mix["present"] == [True, False, True, True] and mix["owner"] == [0] and mix["w"] == [1.0]
+
+
+def test_state_config_carries_drop(tmp_path):
+    d = _run(tmp_path)
+    cfg = json.loads((d / "config.json").read_text())
+    (d / "config.json").write_text(json.dumps({**cfg, "drop": "2:2"}))
+    assert db.load_state(d)["config"]["drop"] == "2:2"
