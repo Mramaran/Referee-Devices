@@ -1,9 +1,13 @@
-"""Build the finals pitch deck: ``python docs/pitch/build_pitch_deck.py`` -> docs/pitch/pitch_deck.pdf.
+"""Build the finals pitch deck: ``python docs/pitch/build_pitch_deck.py``.
+
+Writes two files:
+  docs/pitch/pitch_deck.pdf        the 15 slides shown to the judges
+  docs/pitch/pitch_deck_notes.pdf  speaker script, likely questions and prep (never projected)
 
 Every result number comes from the committed summaries (docs/midway/main_summary.json and
-extra_summary.json). The big-data device's weight share is computed from runs/main/ when those
-run folders are present and cached in docs/pitch/deck_numbers.json, so the deck also builds on
-a machine without them.
+extra_summary.json). The big-data device's weight share, the rounds where it got zero weight and
+the per-round convergence curves are computed from runs/main/ when those run folders are present
+and cached in docs/pitch/deck_numbers.json, so the deck also builds on a machine without them.
 
 Design: the "Research Lab" palette of the ui-ux-pro-max design data (institutional navy, slate,
 one amber accent, serif headings). Dark slides carry the problem and the close, one full amber
@@ -23,12 +27,13 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 from matplotlib import font_manager  # noqa: E402
 from matplotlib.backends.backend_pdf import PdfPages  # noqa: E402
-from matplotlib.patches import Ellipse, Rectangle  # noqa: E402
+from matplotlib.patches import Ellipse, FancyArrowPatch, Rectangle  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 MIDWAY = ROOT / "docs" / "midway"
 OUT = HERE / "pitch_deck.pdf"
+OUT_NOTES = HERE / "pitch_deck_notes.pdf"
 CACHE = HERE / "deck_numbers.json"
 SCREENSHOT = HERE / "dashboard_bank_story.png"
 
@@ -43,6 +48,7 @@ GREY = "#94A3B8"       # the other methods in charts
 GOLD = "#A16207"       # accent text on light
 AMBER = "#D97706"      # "ours" in charts, the insight slide
 AMBER_LT = "#FBBF24"   # accent on dark
+AMBER_BG = "#FEF3C7"   # referee boxes in the architecture diagram
 RED, RED_BG = "#B42318", "#FDF1F0"
 
 THEMES = {
@@ -53,9 +59,8 @@ THEMES = {
 }
 
 W, H = 13.333, 7.5  # inches, 16:9
-N_SLIDES = 14
+N_SLIDES = 15
 FOOTER = "REFEREE DEVICES  ·  EMBER SYNDICATE  ·  PERCEPTRON 2026"
-QUICKSTART_URL = "https://github.com/Mramaran/perceptron-fl/blob/main/docs/QUICKSTART.md"
 
 ARM_LABEL = {
     "superquantile_referee": "Ours (B)",
@@ -91,40 +96,73 @@ def load_numbers() -> dict:
     for key, val in (("main wins", main.get("wins")), ("extra b_vs", extra.get("b_vs"))):
         if not val:
             sys.exit(f"summary field {key!r} is missing or empty")
-    return {"main": main, "extra": extra, "share": big_device_share()}
+    return {"main": main, "extra": extra, **run_numbers()}
 
 
-def big_device_share() -> dict:
-    """Mean weight on device 0's (60% of the data) update, over all rounds then the 10 seeds."""
+def _audit_rounds(d: Path) -> list[dict]:
+    rec: dict[int, dict] = {}
+    for line in (d / "audit.jsonl").read_text().splitlines():
+        if line.strip():
+            r = json.loads(line)
+            rec.setdefault(r["round"], {}).update(r)
+    return [rec[k] for k in sorted(rec)]
+
+
+def run_numbers() -> dict:
+    """From runs/main/ (5 methods x 10 seeds), else from the cache:
+
+    share   mean weight on device 0's (60% of the data) update, over all rounds then the 10 seeds
+    zero    for ours: rounds where device 0's weight was 0, out of all rounds of the 10 seeds
+    curves  per method and round, mean over the 10 seeds of the worst-device test loss and of the
+            mean test accuracy over devices (round 0 is the starting model)
+    """
     runs = ROOT / "runs" / "main"
     arms = list(ARM_LABEL)
+    keys = ("big_device_share", "big_device_zero_rounds", "curves", "devices_improved")
     if all(len(list(runs.glob(f"{a}_s*"))) == 10 for a in arms):
-        share = {}
+        share, curves, zero, total, better, runs_n = {}, {}, 0, 0, 0, 0
         for a in arms:
-            per_seed = []
+            per_seed, worst, acc = [], [], []
             for d in sorted(runs.glob(f"{a}_s*")):
-                rec: dict[int, dict] = {}
-                for line in (d / "audit.jsonl").read_text().splitlines():
-                    if line.strip():
-                        r = json.loads(line)
-                        rec.setdefault(r["round"], {}).update(r)
-                w = [r["own_weight"][0] for r in rec.values()
+                w = [r["own_weight"][0] for r in _audit_rounds(d)
                      if r.get("own_weight") and r["own_weight"][0] is not None]
                 if not w:
                     sys.exit(f"{d}: no own_weight in audit.jsonl")
                 per_seed.append(sum(w) / len(w))
+                if a == "superquantile_referee":
+                    zero += sum(x < 1e-9 for x in w)
+                    total += len(w)
+                rows = [json.loads(l) for l in (d / "metrics.jsonl").read_text().splitlines() if l.strip()]
+                if a == "superquantile_referee":
+                    first, final = rows[0]["test_loss"], rows[-1]["test_loss"]
+                    better += sum(f < s0 for s0, f in zip(first, final))
+                    runs_n += len(first)
+                worst.append([max(r["test_loss"]) for r in rows])
+                acc.append([sum(r["test_acc"]) / len(r["test_acc"]) for r in rows])
+            if len({len(x) for x in worst}) != 1:
+                sys.exit(f"{a}: runs have different numbers of rounds")
             share[a] = sum(per_seed) / len(per_seed)
-        CACHE.write_text(json.dumps(
-            {"big_device_share": share,
-             "source": "runs/main/<arm>_s<seed>/audit.jsonl own_weight[0]; mean over rounds, then over seeds 0-9"},
-            indent=2) + "\n")
-        return share
-    if CACHE.exists():
-        return json.loads(CACHE.read_text())["big_device_share"]
-    sys.exit("need runs/main/ (5 methods x 10 seeds) or docs/pitch/deck_numbers.json")
+            curves[a] = {"worst": [mean(col) for col in zip(*worst)], "acc": [mean(col) for col in zip(*acc)]}
+        out = {"big_device_share": share, "big_device_zero_rounds": {"zero": zero, "rounds": total},
+               "curves": curves, "devices_improved": {"n": better, "of": runs_n},
+               "source": "runs/main/<arm>_s<seed>/: audit.jsonl own_weight[0] (share: mean over rounds, then "
+                         "seeds; zero: rounds of ours with weight 0); metrics.jsonl (curves: worst = max test_loss "
+                         "over devices, acc = mean test_acc over devices, each averaged over seeds 0-9 per round; "
+                         "devices_improved: device-runs of ours whose final test loss is below round 0's)"}
+        CACHE.write_text(json.dumps(out, indent=2) + "\n")
+    elif CACHE.exists():
+        out = json.loads(CACHE.read_text())
+        missing = [k for k in keys if k not in out]
+        if missing:
+            sys.exit(f"{CACHE} lacks {missing}; rebuild once on a machine with runs/main/")
+    else:
+        sys.exit("need runs/main/ (5 methods x 10 seeds) or docs/pitch/deck_numbers.json")
+    return {"share": out["big_device_share"], "zero": out["big_device_zero_rounds"], "curves": out["curves"],
+            "improved": out["devices_improved"]}
 
 
 def mean(xs) -> float:
+    xs = list(xs)
     return sum(xs) / len(xs)
 
 
@@ -197,14 +235,20 @@ class Slide:
             y = self.rich(x + 0.32, y, segs, width - 0.32, size=size, color=color, bold_color=bold_color) + gap
         return y
 
-    def rect(self, x, y, w, h, color, edge=None, zorder=1):
+    def rect(self, x, y, w, h, color, edge=None, zorder=1, lw=1):
         self.fig.patches.append(Rectangle((self.fx(x), self.fy(y + h)), w / W, h / H,
                                           transform=self.fig.transFigure, facecolor=color,
-                                          edgecolor=edge or "none", linewidth=1, zorder=zorder))
+                                          edgecolor=edge or "none", linewidth=lw, zorder=zorder))
 
     def dot(self, cx, cy, d, face, edge=None, lw=1.6, zorder=3):
         self.fig.patches.append(Ellipse((self.fx(cx), self.fy(cy)), d / W, d / H, transform=self.fig.transFigure,
                                         facecolor=face, edgecolor=edge or face, linewidth=lw, zorder=zorder))
+
+    def arrow(self, x1, y1, x2, y2, color=SLATE, lw=1.8):
+        self.fig.patches.append(FancyArrowPatch((self.fx(x1), self.fy(y1)), (self.fx(x2), self.fy(y2)),
+                                                transform=self.fig.transFigure, arrowstyle="-|>",
+                                                mutation_scale=16, color=color, linewidth=lw, zorder=4,
+                                                shrinkA=0, shrinkB=0))
 
     def axes(self, x, y, w, h):
         return self.fig.add_axes([self.fx(x), self.fy(y + h), w / W, h / H])
@@ -262,38 +306,23 @@ def s_title(pdf):
 def s_problem(pdf):
     s = Slide(pdf, 2, "dark")
     s.header("The problem", "One model, many devices, unequal voices")
-    s.bullets(0.8, 2.0, [
-        "We want to fine-tune one shared AI model on many scattered devices: phones, old laptops, "
-        "branch PCs, edge boxes. Each has its own data.",
+    s.bullets(0.8, 1.9, [
+        "We want to fine-tune one shared AI model on many scattered devices: branch PCs, old laptops, "
+        "edge boxes. Each keeps its own data.",
         [("Most of them are too weak to train.", True),
          (" Normal federated learning only listens to devices that can train.", False)],
         [("The data-rich device wins.", True),
          (" FedAvg averages by data size, so the model fits the biggest device.", False)],
         [("Average accuracy looks fine and hides", False), (" who the model is failing", True), (".", False)],
-    ], width=11.5, size=20, gap=0.34, color="#CBD5E1", bold_color=s.t["fg"])
-    s.save()
-
-
-def s_concrete(pdf):
-    s = Slide(pdf, 3, "dark")
-    s.header("The problem, concretely", "What that looks like")
-    rows = [("Device 1 (60% of data)", 1.0, AMBER_LT), ("Device 2", 0.25, "#475569"), ("Device 3", 0.17, "#475569"),
-            ("Device 4", 0.13, "#475569"), ("Devices 5-8 (cannot train)", 0.11, "#334155")]
-    for i, (name, frac, col) in enumerate(rows):
-        y = 1.95 + i * 0.72
-        s.text(0.8, y + 0.08, name, size=14, color=s.t["fg"] if i == 0 else "#CBD5E1",
-               weight="bold" if i == 0 else "normal")
-        s.rect(4.2, y, 7.6 * frac, 0.42, col)
-    s.text(4.2 + 7.6 + 0.15, 1.95 + 0.07, "60%", size=15, color=AMBER_LT, weight="bold", family=MONO)
-    s.text(4.2, 5.6, "Share of training data in our test setup (illustrative bar lengths; the 60% device is real)",
-           size=10, color=s.t["muted"], style="italic")
-    s.text(0.8, 6.2, "The model learns what Device 1 needs. Devices 5-8 never get a say.",
-           size=19, color=AMBER_LT, weight="bold")
+    ], width=11.5, size=20, gap=0.3, color="#CBD5E1", bold_color=s.t["fg"])
+    s.rect(0.8, 5.75, 11.7, 0.012, s.t["rule"])
+    s.rich(0.8, 5.95, [("Our test setup: ", False), ("8 devices, 4 cannot train, one holds 60% of the data.", True)],
+           11.7, size=18, color=AMBER_LT, bold_color=AMBER_LT)
     s.save()
 
 
 def s_insight(pdf):
-    s = Slide(pdf, 4, "amber")
+    s = Slide(pdf, 3, "amber")
     s.header("Key insight", "Training is expensive. Judging is cheap.")
     for x, tag, head, body in ((0.8, "EXPENSIVE", "Training an update",
                                 "Backpropagation, optimiser state, full-precision weights. Needs a capable device."),
@@ -310,66 +339,136 @@ def s_insight(pdf):
     s.save()
 
 
-def s_how(pdf):
-    s = Slide(pdf, 5)
-    s.header("Our solution", "How it works: four steps every round")
-    steps = [("Propose", "Capable devices fine-tune a small LoRA adapter and send the update."),
-             ("Judge", "Every device, weak ones too, scores each update on its own data."),
-             ("Combine", "The server mixes the updates to protect the worst-off quarter of devices."),
-             ("Audit", "Every round logs each device's share and predicted vs. real gain.")]
-    for i, (head, body) in enumerate(steps):
-        x = 0.8 + i * 3.0
-        key = i == 2
-        if key:
-            s.rect(x - 0.2, 1.8, 2.9, 3.4, PANEL, zorder=0)
-        s.rect(x, 2.0, 2.5, 0.045, AMBER if key else INK)
-        s.text(x, 2.25, f"0{i + 1}", size=30, color=GOLD, family=MONO)
-        s.text(x, 3.0, head, size=18, weight="bold")
-        s.rich(x, 3.5, [(body, False)], 2.45, size=14, color=SLATE)
-    s.rich(0.8, 5.6, [("Combine step: superquantile aggregation over all devices' scores "
-                       "(weights sum to 1, so the model moves every round).", False)], 11.7, size=13, color=SLATE)
-    s.save()
-
-
-def s_cheap(pdf):
-    s = Slide(pdf, 6)
-    s.header("Our solution", "Why it is cheap")
-    cells = [("Small updates", "Only the LoRA B matrix is trained; A is frozen and shared, so averaging B averages "
-                               "the weight change exactly."),
-             ("Weak devices never train", "They run a 4-bit model and do forward passes only."),
-             ("Light network traffic", "The adapter goes out, a few loss numbers come back. Raw data and the full "
-                                       "model never leave a device."),
-             ("Dropout-tolerant", "A missing judge is filled with the worst score any present device gave, so an "
-                                  "absence never makes an update look better.")]
-    for k, (head, body) in enumerate(cells):
-        x, y = 0.8 + (k % 2) * 6.0, 1.85 + (k // 2) * 2.2
-        s.rect(x, y, 5.7, 1.95, "#FFFFFF", edge=BORDER)
-        s.rect(x, y, 0.07, 1.95, AMBER, zorder=2)
-        s.text(x + 0.38, y + 0.3, head, size=18, weight="bold")
-        s.rich(x + 0.38, y + 0.8, [(body, False)], 5.0, size=14.5, color=SLATE)
+def s_architecture(pdf):
+    """Who talks to whom and what travels, one round."""
+    s = Slide(pdf, 4)
+    s.header("How it works", "One round: who sends what")
+    bw, gap, x0 = 1.5, 0.15, 0.8
+    span = 4 * bw + 3 * gap
+    # trainers (top row)
+    s.text(x0, 1.52, "4 TRAINERS  ·  TRAIN AND JUDGE", size=9.5, color=SLATE, family=MONO)
+    for j in range(4):
+        x = x0 + j * (bw + gap)
+        s.rect(x, 1.78, bw, 0.72, "#FFFFFF", edge=INK if j == 0 else BORDER, lw=1.4 if j == 0 else 1)
+        s.text(x + bw / 2, 1.9, f"Trainer {j + 1}", size=12.5, weight="bold", ha="center")
+        s.text(x + bw / 2, 2.2, "60% of data" if j == 0 else "own data", size=10, color=GOLD if j == 0 else SLATE,
+               ha="center")
+    # server (middle)
+    sx, sw, sy, sh = x0 + 1.05, span - 2.1, 3.5, 0.95
+    s.rect(sx, sy, sw, sh, INK)
+    s.text(sx + sw / 2, sy + 0.17, "Server", size=15, weight="bold", color="#F1F5F9", ha="center")
+    s.text(sx + sw / 2, sy + 0.52, "rescale  ·  worst-off mix  ·  audit log", size=10.5, color=AMBER_LT,
+           ha="center", family=MONO)
+    # referees (bottom row): the row label sits inside the boxes so no arrow crosses it
+    ry = 5.45
+    for j in range(4):
+        x = x0 + j * (bw + gap)
+        s.rect(x, ry, bw, 0.72, AMBER_BG, edge=AMBER)
+        s.text(x + bw / 2, ry + 0.12, f"Referee {j + 1}", size=12.5, weight="bold", ha="center")
+        s.text(x + bw / 2, ry + 0.42, "4-bit, judge only", size=10, color=GOLD, ha="center")
+    # arrows: trainers <-> server
+    up_x, dn_x = sx + 0.55, sx + sw - 0.55
+    s.arrow(dn_x, 2.55, dn_x, sy - 0.05, INK)
+    s.text(dn_x + 0.12, 2.82, "2  update", size=10.5, color=INK, weight="bold")
+    s.arrow(up_x, sy - 0.05, up_x, 2.55, GOLD)
+    s.text(up_x - 0.12, 2.82, "1  adapter", size=10.5, color=GOLD, weight="bold", ha="right")
+    s.text(up_x - 0.12, 3.06, "3  all updates", size=10.5, color=GOLD, weight="bold", ha="right")
+    # arrows: server <-> referees
+    s.arrow(up_x, sy + sh + 0.05, up_x, ry - 0.05, GOLD)
+    s.text(up_x - 0.12, 4.68, "1  adapter", size=10.5, color=GOLD, weight="bold", ha="right")
+    s.text(up_x - 0.12, 4.92, "3  all updates", size=10.5, color=GOLD, weight="bold", ha="right")
+    s.arrow(dn_x, ry - 0.05, dn_x, sy + sh + 0.05, INK)
+    s.text(dn_x + 0.12, 4.8, "4  scores", size=10.5, color=INK, weight="bold")
+    s.text(dn_x + 0.12, 2.82 + 0.24, "4  scores", size=10.5, color=INK, weight="bold")
+    # the steps, with what travels
+    rx, rw = 7.75, 4.9
+    steps = [
+        ("1  Send", "The server sends the current LoRA adapter: a few small matrices, not the model."),
+        ("2  Propose", "Trainers fine-tune the adapter on their own data and send it back."),
+        ("3  Judge", "Every device gets all the updates and replies with one number per update: how much it "
+                     "lowers its own loss, with an error bar."),
+        ("4  Mix", "The server weights the updates to help the worst-off quarter of devices, applies the mix "
+                   "and logs every weight."),
+    ]
+    y = 1.6
+    for head, body in steps:
+        s.text(rx, y, head, size=14, weight="bold", color=GOLD)
+        y = s.rich(rx, y + 0.3, [(body, False)], rw, size=12.5, color=SLATE, leading=1.32) + 0.17
+    s.rect(rx, y + 0.02, rw, 0.012, BORDER)
+    s.rich(rx, y + 0.17, [("Raw data never leaves a device. ", True),
+                          ("A device that misses a round gets weight 0 and the others carry on.", False)],
+           rw, size=12, leading=1.32)
+    # honesty strip
+    s.rect(0.7, 6.42, 11.95, 0.46, PANEL)
+    end = s.rich(0.88, 6.52, [("Built on Flower 1.44 for separate machines", True),
+                              (" (one server, one client per device). ", False),
+                              ("Runs shown here: simulated on one GPU", True),
+                              (", same round code.", False)], 11.6, size=11.5, color=SLATE, bold_color=INK)
+    if end > 6.88:
+        sys.exit("slide 4: the Flower strip wraps; shorten it")
     s.save()
 
 
 def s_built(pdf):
-    s = Slide(pdf, 7)
-    s.header("Working system", "What we built")
-    s.bullets(0.8, 1.85, [
-        [("OPT-125M + LoRA (PEFT), federated with ", False), ("Flower", True),
-         ("; our own engine gives identical results to the Flower app.", False)],
-        "AG News, uneven (Dirichlet) label split; one device holds 60% of the data.",
-        "8 devices: 4 can train, 4 inference-only (4-bit). 30 rounds per run.",
-        [("9 methods in the same harness: ", True),
-         ("FedAvg, FedProx, uniform mixing, FedMGDA (simple version), textbook superquantile, "
-          "ours without the weak devices, accept/reject-only judges, a smaller scoring batch, and ours.", False)],
-        "Full audit log per round; every run records its commit, machine and package versions; "
-        "the result tables rebuild exactly from the run folders.",
-        [("Live dashboard", True), (" that follows a run round by round, with a bank-branch story mode.", False)],
-    ], width=11.8, size=16, gap=0.22)
+    s = Slide(pdf, 5)
+    s.header("Working system", "What we built, and why it is cheap")
+    s.bullets(0.8, 1.8, [
+        [("OPT-125M + LoRA (PEFT) on Flower. ", True),
+         ("Only LoRA's B matrix trains; A is frozen and shared, so mixing B mixes the weight change exactly.",
+          False)],
+        [("Referees never train: ", True), ("a 4-bit copy of the model and forward passes only.", False)],
+        [("Heterogeneous on purpose: ", True),
+         ("AG News with an uneven (Dirichlet) split, one device with 60% of the data, trainers with "
+          "different step budgets (20 vs 10 local steps), 4 devices that cannot train.", False)],
+        [("Dropout-safe: ", True), ("a missing device's scores are filled with the worst score any present device "
+                                    "gave, so an absence never makes an update look better.", False)],
+        [("9 methods in one harness, ", True),
+         ("so every comparison runs on the same data, seeds and code.", False)],
+        [("Reproducible: ", True), ("every run records its commit, machine and package versions; every number in "
+                                    "this deck rebuilds from the run folders.", False)],
+        [("Live dashboard ", True), ("that follows a run round by round.", False)],
+    ], width=11.8, size=15.5, gap=0.17)
+    s.save()
+
+
+def s_novelty(pdf):
+    s = Slide(pdf, 6)
+    s.header("What is new", "No existing method does all four")
+    cols = ["Devices that cannot\ntrain take part", "Weights from benefit\nmeasured on devices' data",
+            "Protects the\nworst-off device", "One shared\nmodel"]
+    rows = [
+        ("FedAvg / FedProx", ["No", "No (data size)", "No", "Yes"]),
+        ("FedMGDA+", ["No", "No (gradients)", "Partly", "Yes"]),
+        ("Superquantile FL", ["No", "No (own loss)", "Yes", "Yes"]),
+        ("FedFomo", ["No", "Yes", "No", "No (per device)"]),
+        ("Zeno++", ["No", "Partly (server data)", "No", "Yes"]),
+        ("BaFFLe", ["No", "Partly (accept/reject)", "No", "Yes"]),
+        ("Ours: Referee Devices", ["Yes", "Yes", "Yes", "Yes"]),
+    ]
+    cx = [4.05, 6.35, 8.85, 10.95]
+    for x, head in zip(cx, cols):
+        for i, part in enumerate(head.split("\n")):
+            s.text(x, 1.62 + i * 0.22, part, size=10, color=SLATE, family=MONO)
+    for i, (name, vals) in enumerate(rows):
+        y = 2.35 + i * 0.52
+        ours = i == len(rows) - 1
+        if ours:
+            s.rect(0.65, y - 0.12, 12.05, 0.5, PANEL, zorder=0)
+            s.rect(0.65, y - 0.12, 0.06, 0.5, AMBER)
+        else:
+            s.rect(0.65, y - 0.13, 12.05, 0.01, BORDER, zorder=0)
+        s.text(0.85, y, name, size=14, weight="bold" if ours else "normal", color=GOLD if ours else INK)
+        for x, v in zip(cx, vals):
+            col = GOLD if v.startswith("Yes") else (SLATE if v.startswith("Partly") else GREY)
+            s.text(x, y + 0.02, v, size=12.5, color=col, weight="bold" if v.startswith("Yes") else "normal")
+    s.rich(0.85, 6.25, [("Each row as its paper describes it. Our novelty is the combination: devices that cannot "
+                         "train judge every update on their own data, and those scores drive a worst-off objective.",
+                         False)], 11.8, size=11.5, color=SLATE)
     s.save()
 
 
 def s_rigour(pdf):
-    s = Slide(pdf, 8)
+    s = Slide(pdf, 7)
     s.header("Rigour", "We tested our first idea, and it failed")
     stages = [
         ("ROUND 1", [("Round 1 plan: a referee program that may also ", False), ("refuse", True),
@@ -392,6 +491,41 @@ def s_rigour(pdf):
         s.dot(line_x, cy, 0.17, col or PAPER, edge=col or SLATE, lw=1.8)
         y = s.rich(2.75, y, segs, 9.9, size=size, bold_color=RED if col == RED else None) + 0.3
     s.rect(line_x - 0.01, centres[0], 0.02, centres[-1] - centres[0], BORDER, zorder=0)
+    s.save()
+
+
+def s_converge(pdf, n):
+    curves = n["curves"]
+    s = Slide(pdf, 8)
+    s.header("Minimum viable result", "The shared model converges despite the heterogeneity")
+    order = ["superquantile", "referee_trainers_only", "uniform", "fedavg", "superquantile_referee"]
+    ax = s.axes(1.05, 1.75, 7.2, 4.45)
+    style_axes(ax)
+    for a in order:
+        ys = curves[a]["worst"]
+        ours, fa = a == "superquantile_referee", a == "fedavg"
+        ax.plot(range(len(ys)), ys, color=AMBER if ours else (INK if fa else GREY),
+                linewidth=3 if ours else (2 if fa else 1.3), linestyle="--" if fa else "-",
+                label=ARM_LABEL[a].replace("\n", " "), zorder=4 if ours else 3)
+    handles, labels = ax.get_legend_handles_labels()
+    ax.legend(handles[::-1], labels[::-1], frameon=False, fontsize=10.5, loc="upper right", labelcolor=SLATE)
+    ax.set_xlabel("round", color=SLATE, fontsize=11)
+    ax.set_ylabel("worst-device test loss (lower is better)\nmean of 10 seeds", color=SLATE, fontsize=11)
+    ax.set_xlim(0, len(curves["fedavg"]["worst"]) - 1)
+    b, f = curves["superquantile_referee"], curves["fedavg"]
+    last = len(b["worst"]) - 1
+    x0 = 8.8
+    y = s.bullets(x0, 1.9, [
+        [("Worst-off device: ", False), (f"{b['worst'][0]:.2f} → {b['worst'][last]:.2f}", True),
+         (f" test loss over {last} rounds (FedAvg {f['worst'][last]:.2f}).", False)],
+        [("Mean accuracy: ", False), (f"{100 * b['acc'][0]:.0f}% → {100 * b['acc'][last]:.1f}%", True),
+         (f" (FedAvg {100 * f['acc'][last]:.1f}%).", False)],
+        [("Uneven data, uneven compute, 4 devices that cannot train: ", False),
+         (f"{n['improved']['n']} of {n['improved']['of']} device-runs", True), (" end with lower loss.", False)],
+        [("Every round applied an update in all 20 superquantile runs: ", False), ("no stalls.", True)],
+    ], width=3.95, size=13.5, gap=0.2)
+    s.rich(x0, y + 0.1, [(f"Values at round {last}, mean over seeds 0-9. The next slide's measure averages the "
+                          "last 3 rounds per seed.", False)], 3.95, size=10.5, color=SLATE)
     s.save()
 
 
@@ -480,7 +614,7 @@ def s_paired(pdf, n):
 
 
 def s_audit(pdf, n):
-    share = n["share"]
+    share, zero = n["share"], n["zero"]
     order = ["superquantile_referee", "fedavg", "superquantile", "uniform", "referee_trainers_only"]
     s = Slide(pdf, 11)
     s.header("Audit log", "The 60% device earns its weight, in the open")
@@ -504,7 +638,8 @@ def s_audit(pdf, n):
          (f"{100 * share['superquantile_referee']:.0f}%", True),
          (f" of the weight, about as much as under FedAvg ({100 * share['fedavg']:.0f}%).", False)],
         [("The difference is why: ", False), ("the other devices measured that its update helps them", True),
-         (", the worst-off first. When it hurts them, its weight drops to 0.", False)],
+         (", the worst-off first. When it does not, its weight drops: it was ", False),
+         (f"0 in {zero['zero']} of {zero['rounds']} rounds", True), (".", False)],
         [("Every round's weights and votes are in the audit log and on the dashboard: it cannot "
           "dominate ", False), ("quietly", True), (".", False)],
     ], width=4.5, size=14, gap=0.24)
@@ -513,7 +648,7 @@ def s_audit(pdf, n):
 
 def s_demo(pdf):
     s = Slide(pdf, 12)
-    s.header("Finals", "Live demo: one bank, eight branches")
+    s.header("Live demo", "One bank, eight branches")
     if SCREENSHOT.exists():
         ax = s.axes(6.55, 1.7, 6.1, 3.81)
         ax.imshow(plt.imread(SCREENSHOT))
@@ -538,11 +673,50 @@ def s_demo(pdf):
     s.save()
 
 
-def s_limits(pdf):
+def s_checklist(pdf, n):
+    m, zero = n["main"], n["zero"]
     s = Slide(pdf, 13)
+    s.header("The brief, point by point", "What the problem asked, and what we show")
+    rows = [
+        ("Low-power devices contribute", "Met",
+         f"4 devices that cannot train score every update; their scores beat superquantile without them on "
+         f"{m['wins']['superquantile']} of 10 seeds", "10, demo 2"),
+        ("Stable when devices drop out", "Met",
+         "Missing device gets weight 0, the rest carry on, it rejoins; no stalled round in 20 runs", "4, demo 5"),
+        ("Data-rich device can't quietly dominate", "Partly",
+         f"Its weight is measured and logged every round (0 in {zero['zero']} of {zero['rounds']}), but it still "
+         "averages about as much as under FedAvg", "11"),
+        ("MV: nodes with different data and compute", "Met",
+         "8 nodes: uneven split with one at 60%, 20 vs 10 local steps, 4 judge-only in 4-bit", "2, 5"),
+        ("MV: converges despite heterogeneity", "Met",
+         f"Worst-off loss falls every seed; {n['improved']['n']} of {n['improved']['of']} device-runs end lower "
+         "after 30 rounds", "8"),
+        ("Stretch: dropout mid-training", "Met", "Scripted outage, rounds 6-9 of the demo run (one run, no sweep)",
+         "demo 5"),
+        ("Stretch: smarter aggregation vs averaging", "Met",
+         "9 methods x 10 seeds against FedAvg and uniform; FedAvg keeps the lowest mean worst loss", "9, 10"),
+    ]
+    heads = ((0.8, "THE BRIEF ASKS"), (4.6, "STATUS"), (5.65, "WHAT WE SHOW"), (11.65, "SLIDE"))
+    for x, head in heads:
+        s.text(x, 1.65, head, size=9.5, color=SLATE, family=MONO)
+    y = 2.05
+    for ask, status, show, where in rows:
+        s.rect(0.65, y - 0.1, 12.05, 0.01, BORDER, zorder=0)
+        s.rich(0.8, y, [(ask, True)], 3.6, size=12.5, leading=1.25)
+        s.text(4.6, y, status, size=12.5, weight="bold", color=GOLD if status == "Met" else RED)
+        end = s.rich(5.65, y, [(show, False)], 5.8, size=12, color=SLATE, leading=1.25)
+        s.text(11.65, y, where, size=11, color=SLATE, family=MONO)
+        y = max(end, y + 2 * 12.5 / 72 * 1.25) + 0.12
+    s.save()
+
+
+def s_limits(pdf):
+    s = Slide(pdf, 14)
     s.header("What we do not claim", "Honest limits")
     s.bullets(0.8, 1.85, [
         "Our Round 1 claim (9 of 10 seeds) was not met; FedAvg had a slightly lower worst-device loss.",
+        "The 60% device still gets about as much weight as under FedAvg; we make it earned and visible, "
+        "not smaller.",
         "Inference-only devices vote but cannot add new learning directions.",
         [("Robust to ", False), ("noisy", True), (" judges, not to ", False), ("dishonest", True), (" ones.", False)],
         "Judges see the proposed updates, so this does not work with secure aggregation.",
@@ -550,12 +724,12 @@ def s_limits(pdf):
         "customer messages in the demo story).",
         "Not built yet: the HO-FL baseline, a server-held validation set, a dropout sweep, FedMGDA with "
         "true gradients.",
-    ], width=11.8, size=16, gap=0.22)
+    ], width=11.8, size=16, gap=0.2)
     s.save()
 
 
 def s_impact(pdf):
-    s = Slide(pdf, 14, "dark")
+    s = Slide(pdf, 15, "dark")
     s.header("Why it matters", "Impact")
     s.bullets(0.8, 1.85, [
         [("Fairness you can measure:", True), (" we optimise for the worst-off device, not the average.", False)],
@@ -567,16 +741,14 @@ def s_impact(pdf):
                                       "a GPU.", False)],
         [("Next step:", True), (" run it on real customer-query data, such as BANKING77.", False)],
     ], width=11.8, size=17, gap=0.22, color="#CBD5E1", bold_color=s.t["fg"])
-    s.rect(0.8, 5.35, 0.07, 0.95, AMBER_LT)
-    s.rich(1.15, 5.4, [("\"Federated learning listens to the devices with the most data. "
+    s.rect(0.8, 5.45, 0.07, 0.95, AMBER_LT)
+    s.rich(1.15, 5.5, [("\"Federated learning listens to the devices with the most data. "
                         "We let every device vote on what the model learns.\"", True)], 11.2, size=17,
            family=SERIF, bold_weight="semibold", leading=1.3)
-    label = "Run it yourself (GPU or CPU, copy-paste setup):"
-    s.text(0.8, 6.62, label, size=12, color=s.t["muted"])
-    link = s.text(0.8 + s.width(label + " ", 12), 6.64, QUICKSTART_URL, size=11, color=AMBER_LT, family=MONO)
-    link.set_url(QUICKSTART_URL)
     s.save()
 
+
+# ---------------------------------------------------------------- presenter notes (separate PDF)
 
 def notes_page(pdf, title, sections, columns=2):
     """A text page: [(heading, body), ...] flowed down ``columns`` columns."""
@@ -603,53 +775,69 @@ def notes_page(pdf, title, sections, columns=2):
 
 
 def notes(pdf, n):
-    m, share = n["main"], n["share"]
+    m, share, zero, curves = n["main"], n["share"], n["zero"], n["curves"]
     acc_b = 100 * mean(m["accuracy"]["superquantile_referee"])
     acc_f = 100 * mean(m["accuracy"]["fedavg"])
     ci_sq = m["bootstrap_ci_95"]["superquantile"]
     big = 100 * share["superquantile_referee"]
+    b = curves["superquantile_referee"]
     script = [
         ("Slide 1 - Title (15 s)", "Team name, one line: \"We built a way for devices too weak to train an AI model "
          "to still decide what it learns.\""),
         ("Slide 2 - Problem (40 s)", "One shared model, many devices, different data. Two failures: weak devices are "
-         "left out; the data-rich device dominates. Land the last line: average accuracy hides who loses."),
-        ("Slide 3 - Concrete picture (25 s)", "In our setup one device holds 60% of the data and four of eight cannot "
-         "train. Bar lengths for devices 2-8 are illustrative; do not quote them."),
-        ("Slide 4 - Insight (30 s)", "Training is expensive, judging is cheap: scoring an update is a few forward "
+         "left out; the data-rich device dominates. Land the line: average accuracy hides who loses. Then the setup: "
+         "8 devices, 4 cannot train, one holds 60%."),
+        ("Slide 3 - Insight (25 s)", "Training is expensive, judging is cheap: scoring an update is a few forward "
          "passes with a 4-bit copy of the model."),
-        ("Slide 5 - Solution (60 s)", "Walk the four steps slowly. Combine: the mix that is best for the worst-off "
-         "quarter; weights sum to 1, so the model keeps moving. Audit: who got what share and whether the predicted "
-         "gain happened."),
-        ("Slide 6 - Cheap (30 s)", "Only LoRA B trains. Weak devices never backpropagate. A missing judge gets the "
-         "worst score any present device gave."),
-        ("Slide 7 - Built (30 s)", "Real system: OPT-125M, LoRA, Flower, 8 devices, 9 methods in the same code so the "
-         "comparison is fair. Mention the dashboard you will show."),
-        ("Slide 8 - Honest science (45 s)", "Say it confidently: our first design failed our own test 0 of 5; we "
+        ("Slide 4 - How it works (60 s)", "Follow the numbers on the arrows: 1 the server sends the small adapter, 2 "
+         "trainers send updates, 3 everyone gets all updates, 4 everyone sends back one score per update; the server "
+         "mixes for the worst-off quarter. Read the grey strip aloud: Flower app for separate machines, runs simulated "
+         "on one GPU."),
+        ("Slide 5 - Built (30 s)", "Only LoRA B trains, so mixing is exact. Referees never backpropagate. Stress the "
+         "heterogeneity: uneven data, 20 vs 10 steps, 4 judge-only devices. 9 methods, same harness."),
+        ("Slide 6 - Novelty (40 s)", "Read our row last. Each known method has some columns; none has all four. "
+         "FedFomo also measures benefit on clients' data, but gives each client its own model and only uses clients "
+         "that train."),
+        ("Slide 7 - Honest science (40 s)", "Say it confidently: our first design failed our own test 0 of 5; we "
          "switched to the fallback written in our Round 1 abstract, chosen by a rule fixed before the runs."),
+        ("Slide 8 - Converges (30 s)", f"This is the minimum viable requirement. Worst-off loss {b['worst'][0]:.2f} to "
+         f"{b['worst'][-1]:.2f}, accuracy {100 * b['acc'][0]:.0f}% to {100 * b['acc'][-1]:.0f}%, no stalled round. "
+         f"If asked: {n['improved']['of'] - n['improved']['n']} of {n['improved']['of']} device-runs ended with a "
+         "slightly higher loss than they started (both in seed 0)."),
         ("Slide 9 - Main result (45 s)", f"Accuracy: ours {acc_b:.1f}%, FedAvg {acc_f:.1f}%, within half a point. Then "
          f"say plainly: the 9-of-10 claim was not met ({m['wins']['uniform']} of 10 against uniform), and FedAvg had "
          "the lowest mean worst-device loss. Do not hurry past it."),
-        ("Slide 10 - What holds (45 s)", f"The key line: adding the weak devices' scores to superquantile lowers "
+        ("Slide 10 - What holds (40 s)", f"The key line: adding the weak devices' scores to superquantile lowers "
          f"worst-device loss on {m['wins']['superquantile']} of 10 seeds, 95% interval {ci_sq[0]:+.4f} to "
-         f"{ci_sq[1]:+.3f}, just above zero. Devices that cannot train still add value. Say that the interval is not "
-         "corrected for multiple comparisons before anyone asks."),
+         f"{ci_sq[1]:+.3f}, just above zero. Say that the interval is not corrected for multiple comparisons before "
+         "anyone asks."),
         ("Slide 11 - Audit (30 s)", f"The 60% device gets {big:.0f}% of the weight, like FedAvg. The point is not that "
-         "it is held back: it earns weight only when the others measure that it helps them, and every share is "
-         "visible."),
-        ("Slide 12 - Demo (2-3 min)", "Dashboard with Bank story on. Narrate what to look at: the score table, the 0% "
-         "updates, the red card. Say once that public news data stands in for customer messages. Backup run ready."),
-        ("Slide 13 - Limits (30 s)", "Read them calmly. Saying limits first removes the judges' easiest questions."),
-        ("Slide 14 - Impact (30 s)", "Three benefits, the bank-branch example, the next step (real customer queries), "
-         "then the closing line. Stop and wait for questions."),
+         f"it is held back: it earns weight only when the others measure that it helps them; it got 0 in "
+         f"{zero['zero']} of {zero['rounds']} rounds."),
+        ("Slide 12 - Demo (2-3 min)", "Switch to the dashboard (Guided demo, Bank story). Score table, 0% updates, red "
+         "card, outage rounds. Say once that public news data stands in for customer messages."),
+        ("Slide 13 - Brief (30 s)", "Walk down the status column. Say the one \"Partly\" yourself before a judge does."),
+        ("Slide 14 - Limits (20 s)", "Read them calmly. Saying limits first removes the judges' easiest questions."),
+        ("Slide 15 - Impact (30 s)", "Benefits, the bank example, the next step, then the closing line. Stop and wait "
+         "for questions."),
     ]
-    notes_page(pdf, "Speaker script", script)
+    notes_page(pdf, "Speaker script (about 8 minutes plus the demo)", script)
     qa = [
         ("FedAvg had a lower worst-device loss. Why use yours?", "FedAvg cannot include devices that do not train. "
          "Ours matches its accuracy within half a point while weak devices take part in every decision, and every "
          "decision is audited. What we show is that their votes add value, not that we beat FedAvg."),
-        (f"The 60% device still gets {big:.0f}% of the weight.", "It earns it: the other devices, the worst-off first, "
-         "measured that its update helps them; when it hurts them, its weight drops to 0. The problem statement asks "
-         "that it not dominate quietly, and ours cannot: the share and the reason are logged every round."),
+        (f"The 60% device still gets {big:.0f}% of the weight.", f"It earns it: the other devices measured that its "
+         f"update helps them; when it does not, its weight drops (0 in {zero['zero']} of {zero['rounds']} rounds). "
+         "The brief asks that it not dominate quietly, and ours cannot: the share and the reason are logged."),
+        ("How do the devices communicate?", "Star topology through the server, never device to device. Down: the LoRA "
+         "adapter and the round's updates. Up: a trainer's update, and from every device one score per update with "
+         "an error bar. Flower messages: hello, train, evaluate, realised."),
+        ("Did you run it on separate machines?", "The Flower app is built for that (one server, one client process per "
+         "device). The runs we show are simulated on one GPU with the same round code; a test checks the two give "
+         "identical results."),
+        ("How is this different from FedFomo?", "FedFomo also scores other models on local data, but only clients "
+         "that train take part and each client gets its own personalised model. We keep one shared model, let "
+         "devices that cannot train vote, and optimise for the worst-off quarter."),
         ("Why did you change method?", "Our first referee program could refuse updates. It refused almost all of them "
          "and lost the pilot 0 of 5. The switch to superquantile was declared in our Round 1 abstract before any run."),
         ("Is the interval above zero just luck?", f"It might be: {ci_sq[0]:+.4f} is barely above zero and not "
@@ -658,8 +846,9 @@ def notes(pdf, n):
          "quarter of losses. Our version uses every device's scores, including the weak judges."),
         ("What if a judge lies?", "We do not defend against dishonest judges, only noisy ones. It is on our limits "
          "slide."),
-        ("What if devices drop out?", "A missing judge gets the worst score any present device gave, so absence never "
-         "makes an update look better. Flower nodes that go offline rejoin at the next round."),
+        ("What if devices drop out?", "A missing device gets weight 0 and its scores are filled with the worst score "
+         "any present device gave, so absence never makes an update look better. A Flower node that restarts rejoins "
+         "before the next round."),
         ("Is the bank data real?", "No. The demo story uses AG News, a public 4-category text dataset, as a stand-in "
          "for customer messages. Real customer-query data (for example BANKING77) is our next step."),
         ("Does it scale to bigger models?", "Not tested beyond OPT-125M. The judges' cost grows with the number of "
@@ -670,37 +859,44 @@ def notes(pdf, n):
     ]
     notes_page(pdf, "Likely judge questions", qa)
     prep = [
-        ("Before the finals", "Decide who presents which part (about 7 minutes plus demo; confirm the official time "
+        ("Before the finals", "Decide who presents which part (about 8 minutes plus demo; confirm the official time "
          "limit). Rehearse the demo three times on the presentation laptop with the network off. Practise each answer "
          "on the previous page in under 30 seconds."),
-        ("Demo laptop", "git pull on main; set up with docs/QUICKSTART.md (GPU or CPU path); run the tests once (about "
-         "2-3 minutes); start the dashboard; record one full 5-round run as the backup and keep its folder in runs/. "
-         "Open the dashboard with ?story=bank. On a CPU-only laptop, replay a run recorded on a GPU machine."),
+        ("Demo laptop", "Project pitch_deck.pdf only; keep this notes file on a phone or printed. Start the dashboard "
+         "with docs/FINALS_DEMO.md; the three demo runs must be in runs/."),
         ("Numbers to know by heart", f"Accuracy ours {acc_b:.1f}% vs FedAvg {acc_f:.1f}%. Against textbook "
          f"superquantile: {m['wins']['superquantile']} of 10. Against uniform: {m['wins']['uniform']} of 10. Against "
-         f"FedAvg: {m['wins']['fedavg']} of 10. Weight on the 60% device: {big:.0f}%."),
+         f"FedAvg: {m['wins']['fedavg']} of 10. Weight on the 60% device: {big:.0f}%, zero in {zero['zero']} of "
+         f"{zero['rounds']} rounds."),
         ("Source of every number", "docs/midway/main_summary.json and extra_summary.json (rebuilt from the run folders "
-         "with --summarize-only); the device share from the runs/main audit logs, cached in "
-         "docs/pitch/deck_numbers.json. Rebuild this deck with python docs/pitch/build_pitch_deck.py."),
+         "with --summarize-only); the device share, zero-weight rounds and curves from runs/main, cached in "
+         "docs/pitch/deck_numbers.json. Rebuild with python docs/pitch/build_pitch_deck.py."),
     ]
     notes_page(pdf, "Pitcher's prep", prep)
 
 
-def main() -> Path:
+def main() -> tuple[Path, Path]:
     n = load_numbers()
     with PdfPages(OUT) as pdf:
-        for build in (s_title, s_problem, s_concrete, s_insight, s_how, s_cheap, s_built, s_rigour):
+        for build in (s_title, s_problem, s_insight, s_architecture, s_built, s_novelty, s_rigour):
             build(pdf)
-        for build in (s_main_result, s_paired, s_audit):
+        for build in (s_converge, s_main_result, s_paired, s_audit):
             build(pdf, n)
-        for build in (s_demo, s_limits, s_impact):
-            build(pdf)
-        notes(pdf, n)
+        s_demo(pdf)
+        s_checklist(pdf, n)
+        s_limits(pdf)
+        s_impact(pdf)
         info = pdf.infodict()
         info["Title"] = "Referee Devices - finals pitch"
         info["Author"] = "Team Ember Syndicate"
+    with PdfPages(OUT_NOTES) as pdf:
+        notes(pdf, n)
+        info = pdf.infodict()
+        info["Title"] = "Referee Devices - presenter notes"
+        info["Author"] = "Team Ember Syndicate"
     print(OUT)
-    return OUT
+    print(OUT_NOTES)
+    return OUT, OUT_NOTES
 
 
 if __name__ == "__main__":

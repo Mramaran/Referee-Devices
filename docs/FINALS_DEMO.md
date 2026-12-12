@@ -5,6 +5,8 @@ dashboard in **Guided demo** mode. Everything below runs offline. The three demo
 recorded in `runs/`, so no GPU is needed on the day.
 
 What to say (problem, solution, results, each dashboard beat): [`PRESENTER_GUIDE.md`](PRESENTER_GUIDE.md).
+Speaker script, likely judge questions and prep are in `docs/pitch/pitch_deck_notes.pdf`: keep it on a
+phone or printed, never on the projector.
 
 Run every command from the repo root:
 
@@ -87,7 +89,7 @@ scp -r runs/demo_drop runs/demo_drop_fedavg runs/demo_nodrop user@backup-laptop:
 ```
 
 A USB stick works too: copy the three folders into `runs/` on the backup laptop. Then run steps 1-2
-there. Also copy `docs/pitch/pitch_deck.pdf` to the stick.
+there. Also copy `docs/pitch/pitch_deck.pdf` and `docs/pitch/pitch_deck_notes.pdf` to the stick.
 
 ## 7. Recording the demo runs again (GPU only, not needed on the day)
 

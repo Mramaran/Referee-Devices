@@ -221,7 +221,35 @@ that box out loud.**
 2. *"We protect the worst-off branch, not just the average."*
 3. *"Every number is from real runs, 10 seeds, and we show where FedAvg still beats us."*
 
-## 7. A one-line pitch to open with
+## 7. The slide deck (15 slides)
+
+Project `docs/pitch/pitch_deck.pdf`. The speaker script with timings (about 8 minutes plus the demo),
+likely judge questions and prep are in `docs/pitch/pitch_deck_notes.pdf`, which is never shown.
+Rebuild both with `.venv/bin/python docs/pitch/build_pitch_deck.py`.
+
+| # | Slide | Its job |
+|---|---|---|
+| 1 | Title | Name and one line: devices too weak to train can still judge |
+| 2 | Problem | Weak devices left out, data-rich device wins; our setup: 8 devices, 4 cannot train, one has 60% |
+| 3 | Key insight | Training is expensive, judging is cheap |
+| 4 | How it works | Architecture: server, 4 trainers, 4 referees, the 4 numbered messages; Flower app, runs simulated on one GPU |
+| 5 | What we built | LoRA-B only, 4-bit referees, the heterogeneity, dropout rule, 9 methods, reproducibility |
+| 6 | What is new | Table against FedAvg/FedProx, FedMGDA+, Superquantile FL, FedFomo, Zeno++, BaFFLe |
+| 7 | Rigour | The first idea failed 0 of 5; the declared fallback |
+| 8 | Converges | The minimum viable result: worst-off loss 1.30 → 0.45, accuracy 59% → 89.5% |
+| 9 | Main result | 10 seeds x 5 methods; FedAvg has the lowest mean; Round 1 claim not met |
+| 10 | What holds | Weak devices' scores beat superquantile without them on 7 of 10 seeds |
+| 11 | Audit | 60% device gets 82%, like FedAvg, but earned: 0 weight in 42 of 300 rounds |
+| 12 | Live demo | Switch to the dashboard |
+| 13 | The brief | Every requirement with Met / Partly and the slide that shows it |
+| 14 | Limits | What we do not claim |
+| 15 | Impact | Why it matters, closing line |
+
+Two facts to say exactly as written: in the 10-seed runs **78 of 80** device-runs ended with a lower
+loss (not "all"), and the runs are **simulated on one GPU** with the same round code as the Flower
+app.
+
+## 8. A one-line pitch to open with
 
 > "Most federated learning ignores weak devices. We turned them into referees: they can't train, but
 > they can judge, and their judgement measurably improves the shared model for the worst-off device.
