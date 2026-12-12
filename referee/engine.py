@@ -447,11 +447,14 @@ def run_round(r: int, devices: list[Device], b_global: torch.Tensor, excess_stat
     # 1. every random draw of the round (seeded, fixed device order)
     val_idx, train_idx = draw_round(rng, cfg, [len(d.val) for d in devices],
                                     [len(d.train) if d.is_trainer else None for d in devices])
+    # scripted outage (cfg.drop): offline devices neither propose nor score this round; the draws
+    # above are still made for them, so every other device's batches are unchanged
+    off = cfg.absent(r)
 
-    # 2. local proposals from every trainer
+    # 2. local proposals from every present trainer
     raw, owner, notes = [], [], []
     for d in devices:
-        if not d.is_trainer:
+        if not d.is_trainer or d.idx in off:
             continue
         delta = device_propose(d, b_global, train_idx[d.idx], cfg)
         # 3. a non-finite proposal counts as absent
@@ -463,11 +466,12 @@ def run_round(r: int, devices: list[Device], b_global: torch.Tensor, excess_stat
     # 4. every device scores the median-rescaled proposals on its own validation batch,
     #    plus its monitor loss at b_global
     scored = rescale_to_median(raw) if raw else []
-    rows = [device_score(d, b_global, scored, val_idx[i], own_index(owner, d.idx), cfg)
+    rows = [None if i in off else device_score(d, b_global, scored, val_idx[i], own_index(owner, d.idx), cfg)
             for i, d in enumerate(devices)]
     if r == 1:
         for i, row in enumerate(rows):
-            set_reference(excess_state, i, row.monitor_loss)
+            if row is not None:
+                set_reference(excess_state, i, row.monitor_loss)
 
     # 5-8. excess, mix, leave-one-out, audit (and round r-1's realised gain)
     n = len(devices)
@@ -477,7 +481,7 @@ def run_round(r: int, devices: list[Device], b_global: torch.Tensor, excess_stat
                        last_monitor=last_monitor)
 
     # 9. verify step: the same scoring batch re-evaluated at the new B
-    verify = np.array([verify_gain(row, device_loss_at(d, b_new, val_idx[i]))
+    verify = np.array([verify_gain(row, None if row is None else device_loss_at(d, b_new, val_idx[i]))
                        for i, (d, row) in enumerate(zip(devices, rows))])
     audit.set_verify(r, verify)
     # 10. last round: its realised gain needs the monitor loss after the update

@@ -727,6 +727,7 @@ def test_a_label_on_two_commits_with_different_referee_code_is_refused(full, mu_
 
 
 def test_referee_tree_of_real_commits():
-    assert ex._referee_tree("60abd9f15a3599eaaefa9117144d4de11074d36b") == ex._referee_tree("HEAD")
+    # e508415 (11 Dec) still has referee/ identical to 60abd9f; HEAD may change it later
+    assert ex._referee_tree("60abd9f15a3599eaaefa9117144d4de11074d36b") == ex._referee_tree("e508415")
     assert ex._referee_tree("60abd9f15a3599eaaefa9117144d4de11074d36b") != ex._referee_tree(ex.PUBLISHED_HEAD)
     assert ex._referee_tree("not-a-commit") is None

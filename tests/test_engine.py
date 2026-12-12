@@ -322,3 +322,41 @@ def test_b_with_small_scoring_batch_runs(tmp_path, tiny_factory):
     d = run(cfg, tiny_factory)
     for rec in read_audit(d / "audit.jsonl"):
         assert abs(sum(rec["w"]) - 1) < 1e-9 and np.allclose(recompute_w(rec, cfg), rec["w"])
+
+
+# ---- scripted outage (--drop) in the round ----
+
+def _cfg(tmp_path, **kw):
+    return RunConfig(name=kw.pop("name", "d"), seed=100, rounds=5, n_trainers=2, n_infer_only=2,
+                     infer_quant="fp32", out_dir=str(tmp_path), **kw)
+
+
+def test_absent_trainer_does_not_propose_or_score(tmp_path, tiny_factory):
+    d = run(_cfg(tmp_path, arm="superquantile_referee", drop="2:3-4"), tiny_factory)
+    for rec in read_audit(d / "audit.jsonl"):
+        off = rec["round"] in (3, 4)
+        assert (1 not in rec["owner"]) == off
+        assert rec["present"] == [True, not off, True, True]
+    assert json.loads((d / "config.json").read_text())["drop"] == "2:3-4"
+
+
+def test_absent_referee_row_is_none_and_run_continues(tmp_path, tiny_factory):
+    d = run(_cfg(tmp_path, arm="referee", drop="4:2-3"), tiny_factory)
+    assert [r["present"][3] for r in read_audit(d / "audit.jsonl")] == [True, False, False, True, True]
+    assert len(open(d / "metrics.jsonl").read().splitlines()) == 6
+
+
+def test_outage_leaves_round_draws_and_earlier_rounds_unchanged(tmp_path, tiny_factory, monkeypatch):
+    import referee.engine as eng
+    seen, real = {}, eng.draw_round
+
+    def spy(rng, cfg, n_val, n_train):
+        out = real(rng, cfg, n_val, n_train)
+        seen.setdefault(cfg.name, []).append([v.tolist() for v in out[0]])
+        return out
+    monkeypatch.setattr(eng, "draw_round", spy)
+    a = run(_cfg(tmp_path, name="a", arm="fedavg"), tiny_factory)
+    b = run(_cfg(tmp_path, name="b", arm="fedavg", drop="2:4-5"), tiny_factory)
+    assert seen["a"] == seen["b"]
+    load = lambda d: [json.loads(l)["test_loss"] for l in open(d / "metrics.jsonl")]
+    assert load(a)[:4] == load(b)[:4] and load(a)[4] != load(b)[4]

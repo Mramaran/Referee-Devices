@@ -108,7 +108,7 @@ def cfg_dict(cfg) -> dict:
 
 
 # keys that older config.json files lack, compared as their default when absent
-ABSENT_DEFAULTS = {"mu": 0.0}
+ABSENT_DEFAULTS = {"mu": 0.0, "drop": ""}
 
 
 def diff_keys(a: dict, b: dict) -> list[str]:

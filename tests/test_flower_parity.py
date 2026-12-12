@@ -163,6 +163,13 @@ def test_run_config_parsing_and_reserved_seeds():
         config_from_run_config({"name": "x", "seed": 200, "bogus": 1})
 
 
+def test_flower_refuses_a_scripted_outage():
+    # nodes drop out for real in the Flower app; --drop is simulation-only and must not be ignored silently
+    assert config_from_run_config({"name": "x", "seed": 200, "drop": ""}).drop == ""
+    with pytest.raises(ValueError, match="simulation"):
+        config_from_run_config({"name": "x", "seed": 200, "drop": "2:3"})
+
+
 def test_every_run_config_key_is_declared_for_flwr_run_overrides():
     from flwr.common.config import fuse_dicts
 
