@@ -133,6 +133,8 @@ published 4-bit results: use this run to show the system working, not to quote r
 
 ## Step 6. The demo dashboard (both)
 
+For the finals day only (commands, keys, backup laptop), see [`FINALS_DEMO.md`](FINALS_DEMO.md).
+
 Terminal 1:
 
 ```bash
