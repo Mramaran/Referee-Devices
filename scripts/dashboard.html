@@ -3,90 +3,152 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Referee Devices · live</title>
+<title>Referee Devices · demo</title>
 <style>
   :root {
-    --bg: #f6f7f9; --panel: #ffffff; --ink: #15181d; --muted: #5d6673; --line: #dfe3e8;
-    --trainer: #2f5bd3; --referee: #8a4fd1; --good: #11806a; --bad: #c4421a; --warn: #b7791f;
-    --good-bg: #d8f0e9; --bad-bg: #fbe1d7;
+    --bg: #F8FAFC; --ink: #0F172A; --navy: #1E3A5F; --slate: #475569; --line: #CBD5E1;
+    --panel: #E9EEF5; --card: #FFFFFF; --grey: #94A3B8; --gold: #A16207; --amber: #D97706;
+    --red: #B42318; --red-bg: #FDF1F0;
+    --trainer: var(--navy); --referee: var(--amber);
+    --good: #0F766E; --good-bg: #DCEFEA; --bad: var(--red); --bad-bg: #FBE3E0;
+    --sans: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    --serif: "IBM Plex Serif", Georgia, serif;
+    --mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
   }
   * { box-sizing: border-box; }
-  body { margin: 0; font: 15px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-         color: var(--ink); background: var(--bg); }
-  header { display: flex; flex-wrap: wrap; gap: 12px 20px; align-items: center;
-           padding: 14px 24px; background: var(--panel); border-bottom: 1px solid var(--line); }
-  h1 { font-size: 20px; margin: 0 12px 0 0; letter-spacing: -0.01em; }
-  h2 { font-size: 15px; margin: 0 0 4px; }
-  .sub { color: var(--muted); font-size: 13px; margin: 0 0 12px; }
-  label { font-size: 13px; color: var(--muted); display: flex; gap: 6px; align-items: center; }
+  body { margin: 0; font: 15px/1.45 var(--sans); color: var(--ink); background: var(--bg); }
+  .mono, .num { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+  header { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center;
+           padding: 12px 24px; background: var(--card); border-bottom: 1px solid var(--line); }
+  h1 { font: 600 21px/1.2 var(--serif); margin: 0 10px 0 0; color: var(--navy); }
+  h2 { font: 600 16px/1.3 var(--serif); margin: 0 0 4px; color: var(--ink); }
+  .sub { color: var(--slate); font-size: 13px; margin: 0 0 12px; }
+  label { font-size: 13px; color: var(--slate); display: flex; gap: 6px; align-items: center; }
   select, button { font: inherit; font-size: 14px; padding: 5px 10px; border: 1px solid var(--line);
-                   border-radius: 6px; background: #fff; color: var(--ink); }
+                   border-radius: 6px; background: var(--card); color: var(--ink); }
   button { cursor: pointer; }
-  button.on { background: var(--ink); color: #fff; border-color: var(--ink); }
+  button.on { background: var(--navy); color: #fff; border-color: var(--navy); }
   .pill { font-size: 13px; font-weight: 600; padding: 3px 10px; border-radius: 99px; }
-  .pill.running { background: #fff3d6; color: #7a5200; }
-  .pill.finished { background: var(--good-bg); color: #0a5a4a; }
-  .pill.starting { background: #e8ebef; color: var(--muted); }
+  .pill.running { background: #FEF3C7; color: var(--gold); }
+  .pill.finished { background: var(--good-bg); color: var(--good); }
+  .pill.starting { background: var(--panel); color: var(--slate); }
   .spacer { flex: 1; }
+  nav { display: flex; }
   nav button { border-radius: 0; margin-left: -1px; }
-  nav button:first-child { border-radius: 6px 0 0 6px; }
+  nav button:first-child { border-radius: 6px 0 0 6px; margin-left: 0; }
   nav button:last-child { border-radius: 0 6px 6px 0; }
-  main { padding: 18px 24px 40px; max-width: 1500px; margin: 0 auto; }
+  main { padding: 18px 24px 40px; max-width: 1560px; margin: 0 auto; }
   .steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 16px; }
-  .step { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; }
-  .step b { display: block; font-size: 14px; }
-  .step span { color: var(--muted); font-size: 13px; }
-  .roundbar { display: flex; gap: 14px; align-items: center; background: var(--panel);
+  .step { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; }
+  .step b { display: block; font: 600 14px var(--serif); color: var(--navy); }
+  .step span { color: var(--slate); font-size: 13px; }
+  .roundbar { display: flex; gap: 14px; align-items: center; background: var(--card);
               border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; margin-bottom: 16px; }
-  .roundbar input[type=range] { flex: 1; }
-  .roundlabel { font-size: 22px; font-weight: 700; min-width: 170px; font-variant-numeric: tabular-nums; }
-  .grid { display: grid; grid-template-columns: 1.15fr 1fr; gap: 16px; }
-  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
+  .roundbar input[type=range] { flex: 1; accent-color: var(--navy); }
+  .roundlabel { font: 600 22px var(--mono); min-width: 190px; }
+  .grid { display: grid; grid-template-columns: 1.1fr 1fr; gap: 16px; }
+  .panel { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
   .devices { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
   .dev { border: 1px solid var(--line); border-radius: 9px; padding: 9px 11px; position: relative;
-         border-top: 4px solid var(--trainer); transition: background .3s; }
+         border-top: 4px solid var(--trainer); background: var(--card); transition: background .3s, opacity .3s; }
   .dev.referee { border-top-color: var(--referee); }
-  .dev.worst { background: var(--bad-bg); border-color: var(--bad); }
+  .dev.worst { background: var(--red-bg); border-color: var(--red); }
+  .dev.offline { opacity: .5; background: var(--panel); border-top-color: var(--grey); filter: grayscale(1); }
   .dev .name { font-size: 14px; font-weight: 700; }
   .dev .role { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; }
-  .dev.trainer .role { color: var(--trainer); } .dev.referee .role { color: var(--referee); }
-  .dev .acc { font-size: 26px; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.1; }
-  .dev .meta { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
-  .dev .tag { display: inline-block; margin-top: 3px; font-size: 11px; font-weight: 700; color: #fff;
-              background: var(--bad); border-radius: 4px; padding: 1px 6px; }
-  .up { color: var(--good); } .down { color: var(--bad); }
-  table.scores { border-collapse: separate; border-spacing: 3px; width: 100%; font-variant-numeric: tabular-nums; }
-  table.scores th { font-size: 12px; color: var(--muted); font-weight: 600; text-align: center; padding: 2px; }
+  .dev.trainer .role { color: var(--trainer); } .dev.referee .role { color: var(--gold); }
+  .dev .acc { font: 600 26px/1.15 var(--mono); }
+  .dev .meta { font: 12px var(--mono); color: var(--slate); }
+  .dev .note { font-size: 11px; color: var(--slate); }
+  .dev .tag { display: inline-block; margin-top: 3px; margin-right: 4px; font-size: 11px; font-weight: 700; color: #fff;
+              background: var(--red); border-radius: 4px; padding: 1px 6px; }
+  .dev .tag.off { background: var(--slate); }
+  .up { color: var(--good); } .down { color: var(--red); }
+  table.scores { border-collapse: separate; border-spacing: 3px; width: 100%; font-family: var(--mono); }
+  table.scores th { font: 600 12px var(--sans); color: var(--slate); text-align: center; padding: 2px; }
   table.scores th.rowh { text-align: left; white-space: nowrap; }
   table.scores td { text-align: center; font-size: 13px; padding: 6px 2px; border-radius: 5px; }
-  td.own { color: #9aa3ae; background: #f0f2f5; font-style: italic; }
+  td.own { color: var(--grey); background: var(--panel); font-style: italic; }
+  td.off, th.off { color: var(--grey); background: repeating-linear-gradient(135deg, #EEF2F6 0 6px, #E2E8F0 6px 12px); font-style: italic; }
+  th.off { background: none; }
+  tr.offrow td { background: var(--panel); color: var(--grey); font-style: italic; }
+  table.emphRef tr.trow { opacity: .5; }
+  table.emphRef tr.rrow th.rowh { box-shadow: inset 4px 0 0 var(--amber); padding-left: 8px; font-weight: 700; }
   tr.wrow td { background: none; padding: 4px 2px 0; }
-  .wbar { height: 22px; background: #edf0f3; border-radius: 4px; overflow: hidden; position: relative; }
-  .wbar i { display: block; height: 100%; background: var(--ink); transition: width .4s; }
+  .wbar { height: 22px; background: var(--panel); border-radius: 4px; overflow: hidden; position: relative; }
+  .wbar i { display: block; height: 100%; background: var(--navy); transition: width .4s; }
   .wbar span { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
-               font-size: 12px; font-weight: 700; color: #fff; mix-blend-mode: difference; }
-  .legend { display: flex; gap: 14px; font-size: 12px; color: var(--muted); margin-top: 8px; flex-wrap: wrap; }
+               font: 700 12px var(--mono); color: #fff; mix-blend-mode: difference; }
+  .legend { display: flex; gap: 14px; font-size: 12px; color: var(--slate); margin-top: 8px; flex-wrap: wrap; }
   .sw { display: inline-block; width: 12px; height: 12px; border-radius: 3px; vertical-align: -2px; margin-right: 4px; }
-  .note { margin-top: 8px; font-size: 13px; color: var(--warn); }
+  .warn { margin-top: 8px; font-size: 13px; color: var(--gold); }
   .charts { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 16px; }
-  svg text { font: 11px system-ui, sans-serif; fill: var(--muted); }
-  .empty { color: var(--muted); padding: 30px; text-align: center; }
-  .figs { display: grid; grid-template-columns: repeat(auto-fill, minmax(560px, 1fr)); gap: 16px; }
-  .figs figure { margin: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px; }
-  .figs img { width: 100%; height: auto; display: block; }
-  .figs figcaption { font-size: 13px; color: var(--muted); margin-top: 6px; }
-  .banner { background: #eef3ff; border: 1px solid #c9d7fb; border-radius: 10px; padding: 12px 16px;
-            margin-bottom: 16px; font-size: 14px; }
-  .banner .standin { display: block; margin-top: 6px; font-size: 13px; color: var(--muted); }
-  .dev .note { font-size: 11px; color: var(--muted); }
-  .err { background: var(--bad-bg); color: #7a2a10; padding: 8px 12px; border-radius: 8px; margin-bottom: 12px; display: none; }
-  @media (max-width: 1100px) { .grid, .charts, .steps { grid-template-columns: 1fr; } }
+  svg text { font: 11px var(--sans); fill: var(--slate); }
+  svg text.n { font-family: var(--mono); }
+  .empty { color: var(--slate); padding: 30px; text-align: center; }
+  .banner { background: var(--card); border: 1px solid var(--line); border-left: 4px solid var(--navy);
+            border-radius: 10px; padding: 12px 16px; margin-bottom: 16px; font-size: 14px; }
+  .banner .standin { display: block; margin-top: 6px; font-size: 13px; color: var(--slate); }
+  .err { background: var(--red-bg); color: var(--red); padding: 8px 12px; border-radius: 8px; margin-bottom: 12px; display: none; }
+
+  /* guided demo: sized for a 1080p projector read from the back of a room */
+  .stepbar { display: flex; gap: 6px; margin-bottom: 18px; }
+  .stepbar button { flex: 1; font: 600 17px var(--sans); padding: 10px 8px; color: var(--slate);
+                    background: var(--card); border: 1px solid var(--line); border-radius: 8px; }
+  .stepbar button.done { color: var(--navy); border-color: var(--grey); }
+  .stepbar button.on { background: var(--navy); color: #fff; border-color: var(--navy); }
+  .ghead { display: flex; align-items: baseline; gap: 20px; }
+  .ghead h2 { font: 600 40px/1.15 var(--serif); color: var(--navy); margin: 0; flex: 1; }
+  .ground { font: 600 22px var(--mono); color: var(--slate); white-space: nowrap; }
+  .gcap { font-size: 21px; color: var(--ink); margin: 10px 0 12px; max-width: 1400px; }
+  .callout { background: #FEF7EC; border-left: 5px solid var(--amber); border-radius: 6px; padding: 10px 16px;
+             font-size: 19px; margin-bottom: 16px; }
+  .callout b { color: var(--gold); text-transform: uppercase; font-size: 14px; letter-spacing: .06em; margin-right: 8px; }
+  .callout .stat { display: block; font-size: 16px; color: var(--slate); margin-top: 4px; }
+  .ghint { margin-top: 14px; font-size: 13px; color: var(--grey); text-align: right; }
+  .seedlabel { display: inline-block; font: 600 14px var(--sans); color: var(--gold); background: #FEF3C7;
+               border-radius: 4px; padding: 2px 8px; margin-bottom: 6px; }
+  #guided .dev { padding: 14px 16px; }
+  #guided .dev .name { font-size: 20px; }
+  #guided .dev .role { font-size: 13px; }
+  #guided .dev .acc { font-size: 34px; }
+  #guided .dev .meta, #guided .dev .note { font-size: 15px; }
+  #guided .dev .tag { font-size: 14px; }
+  #guided table.scores th { font-size: 16px; }
+  #guided table.scores td { font-size: 18px; padding: 9px 3px; }
+  #guided .wbar { height: 30px; } #guided .wbar span { font-size: 16px; }
+  #guided .legend { font-size: 15px; }
+  #guided svg text { font-size: 13px; }
+  .g2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  .g5 { display: grid; grid-template-columns: 1fr 1.05fr; gap: 16px; }
+  .g5 .devices { grid-template-columns: repeat(4, 1fr); }
+  #guided .g5 .dev { padding: 9px 11px; } #guided .g5 .dev .acc { font-size: 24px; }
+  #guided .g5 .dev .name { font-size: 16px; }
+  .outnav { display: flex; gap: 8px; align-items: center; margin-top: 10px; font-size: 15px; color: var(--slate); }
+  a.btnlink { color: var(--navy); font-weight: 600; }
+
+  /* evidence */
+  .ev { display: grid; grid-template-columns: 1.15fr 1fr; gap: 16px; }
+  .ev .panel p { margin: 6px 0; }
+  table.paired { width: 100%; border-collapse: collapse; font-size: 14px; }
+  table.paired th { font: 600 11px var(--mono); color: var(--slate); text-align: left; padding: 6px 8px;
+                    text-transform: uppercase; letter-spacing: .03em; border-bottom: 1px solid var(--line); }
+  table.paired td { padding: 7px 8px; border-bottom: 1px solid var(--line); }
+  table.paired td.n { font-family: var(--mono); white-space: nowrap; }
+  table.paired tr.hl td { background: var(--panel); font-weight: 700; }
+  table.paired tr.hl td:first-child { box-shadow: inset 4px 0 0 var(--amber); }
+  .pos { color: var(--gold); } .neg { color: var(--red); }
+  .claim { background: var(--red-bg); border-left: 5px solid var(--red); border-radius: 6px; padding: 12px 16px; }
+  .claim h3 { font: 700 16px var(--serif); color: var(--red); margin: 0 0 6px; }
+  .note2 { font-size: 13px; color: var(--slate); }
+  #guided .ev { font-size: 16px; } #guided table.paired { font-size: 16px; }
+  @media (max-width: 1100px) { .grid, .charts, .steps, .g2, .g5, .ev { grid-template-columns: 1fr; } }
 </style>
 </head>
 <body>
 <header>
   <h1>Referee Devices</h1>
-  <nav><button id="tabLive" class="on">Live run</button><button id="tabResults">10-seed results</button></nav>
+  <nav><button id="modeGuided">Guided demo</button><button id="modeExplore">Explore</button><button id="modeEvidence">Evidence</button></nav>
   <label>Run <select id="runSel"></select></label>
   <label>Compare with <select id="cmpSel"><option value="">none</option></select></label>
   <span id="status" class="pill starting">-</span>
@@ -98,7 +160,16 @@
 <main>
 <div id="err" class="err"></div>
 
-<section id="live">
+<section id="guided" hidden>
+  <div id="stepbar" class="stepbar"></div>
+  <div class="ghead"><h2 id="gHead"></h2><div id="gRound" class="ground"></div></div>
+  <p id="gCap" class="gcap"></p>
+  <div id="gWhat" class="callout"></div>
+  <div id="gBody"></div>
+  <div class="ghint">Space / → next · ← back · 1–6 jump · Esc Explore</div>
+</section>
+
+<section id="live" hidden>
   <div id="storyBanner" class="banner" hidden>
     <b>Scenario: one bank, eight branches.</b> The bank wants one AI model that reads incoming customer
     messages and sends each to the right team, while no branch ever sends its customers' messages to a
@@ -147,68 +218,129 @@
   </div>
 </section>
 
-<section id="results" hidden>
-  <p class="sub">Committed results of the main experiment (10 seeds x 5 methods, 30 rounds each) and the
-    extra methods, from <code>docs/midway/figures/</code>. Method B is <code>superquantile_referee</code>.</p>
-  <div id="figs" class="figs"></div>
+<section id="evidence" hidden>
+  <div id="evBody"></div>
 </section>
 </main>
 
 <script>
 "use strict";
 const $ = (id) => document.getElementById(id);
-const S = { runs: [], run: null, cmp: null, state: null, cmpState: null, idx: 0, follow: true, playTimer: null };
-const FIG_CAPTIONS = {
-  "worst_loss_by_arm.png": "Worst-device test loss per method, 10 seeds (lower is better).",
-  "paired_vs_B.png": "Paired per-seed difference against method B.",
-  "worst_loss_curve.png": "Worst-device loss over 30 rounds, mean of 10 seeds.",
-  "proposer_share_B.png": "How much weight method B gives each trainer.",
-  "extra_worst_loss_by_arm.png": "Extra methods (sb64, vote_referee, fedmgda, fedprox) against B.",
-  "extra_device0_share.png": "Weight given to the big-data trainer under each method (figures count devices from 0: it is Device 1 on the live page).",
-};
-const FIG_ORDER = Object.keys(FIG_CAPTIONS);
+const URLP = new URLSearchParams(location.search);
+const MODES = ["guided", "explore", "evidence"];
+const S = { runs: [], run: null, cmp: null, state: null, cmpState: null, idx: 0, follow: true, playTimer: null,
+            mode: MODES.includes(URLP.get("mode")) ? URLP.get("mode") : "explore",
+            beat: Math.min(6, Math.max(1, parseInt(URLP.get("beat"), 10) || 1)),
+            outStep: 0, summary: null, summaryErr: null, guidedDefaulted: false };
+// hex, not CSS variables: SVG presentation attributes do not resolve var()
+const C = { ink: "#0F172A", navy: "#1E3A5F", slate: "#475569", line: "#CBD5E1", panel: "#E9EEF5",
+            grey: "#94A3B8", gold: "#A16207", amber: "#D97706", red: "#B42318", good: "#0F766E", grid: "#E2E8F0" };
+const TRAINER_SHADES = [C.navy, "#5B7BA3", "#94A3B8", "#C3CEDC", "#334155", "#E2E8F0"];
+const BEATS = ["Setup", "Judge", "Mix", "Converge", "Dropout", "Evidence"];
 
-// Story mode only relabels; every number shown comes from the run files either way.
+// Story mode only relabels; every number shown comes from the run files or the committed summaries.
 const TEXT = {
   plain: {
     s1h: "1 · Trainers propose", s1: "Devices with enough compute fine-tune the shared model on their own data and send an update.",
     s2h: "2 · Every device scores", s2: "Each device, including the inference-only referees, measures how much each update would lower its own loss.",
     s3h: "3 · Mixer protects the worst-off", s3: "The updates are weighted so the devices doing worst gain the most, instead of a plain average.",
     devH: "Devices: test accuracy on their own data",
-    devSub: "Red marks the worst-off device (highest test loss). The change is measured from round 0.",
+    devSub: "Red marks the worst-off device (highest test loss). Grey marks a device offline this round. The change is measured from round 0.",
     scH: "Referee score table and the mix",
     scSub: "Each row is a device; each column is one trainer's update. A cell is the loss reduction that device measured for that update (positive helps, negative hurts).",
-    wH: "Worst-off device: test loss", wSub: "The quantity the method protects. Lower is better.",
+    wH: "Worst-off device: test loss", wSub: "The quantity the method protects. Lower is better. Shaded rounds: a device was offline.",
     aH: "Accuracy: average and worst device", aSub: "Solid: average over all devices. Thin: the lowest device.",
-    worstTag: "WORST-OFF", rowHead: "scored by ↓ / update from →", absent: "absent",
+    worstTag: "WORST-OFF", rowHead: "scored by ↓ / update from →", absent: "offline", noUpdate: "no update",
     trainer: "trainer", referee: "referee", own: "a trainer does not score its own update",
     noMix: "Round 0 is the starting model: nothing has been proposed or mixed yet. Move to round 1.",
-    legendHelps: "update helps this device", legendHurts: "update hurts this device",
-    avg: "average", low: "worst",
+    legendHelps: "update helps this device", legendHurts: "update hurts this device", legendOff: "offline this round",
+    avg: "average", low: "worst", dataShare: "holds {p}% of all training data", copy: "runs a {q} copy",
+    worstLoss: "worst-off loss", device: "device", devices: "devices",
+    b1h: "Eight devices, one shared model",
+    b1c: "Four devices can train; four can only run a compressed copy of the model, so they judge. Device 1 holds most of the training data.",
+    b1w: "Different hardware, different data. The referees cannot train, yet every one of them gets a say.",
+    b2h: "Every device judges every update",
+    b2c: "Each row is a device, each column one trainer's update; a cell is the loss reduction that device measured on its own data.",
+    b2w: "The referee rows (amber): devices that cannot train still score every update, and those scores set the weights in the bottom row.",
+    b3h: "The 60% device earns its weight, in the open",
+    b3c: "The weight each trainer's update got, every round of this run. A trainer's weight is high only while the other devices measure that its update helps them.",
+    b3w: "Device 1 (dark): its weight is earned round by round and recorded in the audit log, never assumed from its data size.",
+    b3stat: "In this run Device 1 got {p}% of the weight on average over {n} rounds.",
+    b4h: "Every device converges",
+    b4c: "Test accuracy of all eight devices over the run, and the worst-off device's loss with the FedAvg run dashed.",
+    b4label: "One demo seed; the 10-seed comparison is in Evidence",
+    b4w: "All devices improve together, the referees included. One seed is a demonstration, not a result.",
+    b5h: "A training site drops out, and training stays stable",
+    b5c: "{dev} is offline in rounds {rounds}: it sends no update and scores nothing. The others carry on, and it rejoins afterwards.",
+    b5w: "Its column reads offline with weight 0. Watch the worst-off loss through the shaded rounds and after the device rejoins.",
+    b5none: "This run has no outage",
+    b5noneC: "Nothing was taken offline in this run. Open the demo_drop run to see a training site go offline for four rounds.",
+    b5notyet: "The outage is scheduled for rounds {rounds}; this run has reached round {r} so far.",
+    b6h: "The evidence: 10 seeds, 5 methods",
+    b6c: "Drawn from the committed result files, the same files the slides read.",
+    b6w: "Read it honestly: FedAvg has the lowest mean worst-device loss. The weak devices' scores make superquantile better ({w} of 10 seeds).",
+    ev1h: "Worst-device test loss by method", ev2h: "Ours compared with each method, paired by seed",
+    ev3h: "Weight on the 60% device's update", ev4h: "Round 1 claim, honestly",
+    ev3line: "It earns weight only when the other devices measure that it helps them.",
   },
   bank: {
     s1h: "1 · Big sites train", s1: "Head office and the regional hubs fine-tune the shared model on their own customers' messages and send only the update.",
     s2h: "2 · Every branch judges", s2: "Each branch, even the small ones that cannot train, checks on its own messages whether each update makes the model better or worse for its customers.",
     s3h: "3 · Protect the worst-served branch", s3: "Updates are weighted so the branches the model serves worst gain the most. Customer messages never leave a branch.",
     devH: "Branches: how well the model routes their customers' messages",
-    devSub: "Red marks the branch the model serves worst right now. The change is measured from round 0.",
+    devSub: "Red marks the branch the model serves worst right now. Grey marks a site offline this round. The change is measured from round 0.",
     scH: "Every branch's vote on every update, and the mix",
     scSub: "Each row is a branch; each column is one training site's update. A cell is how much that update lowers the branch's error on its own messages (positive helps, negative hurts).",
-    wH: "Worst-served branch: test loss", wSub: "The quantity the method protects. Lower is better.",
+    wH: "Worst-served branch: test loss", wSub: "The quantity the method protects. Lower is better. Shaded rounds: a site was offline.",
     aH: "Routing accuracy: all branches and the worst one", aSub: "Solid: average over all branches. Thin: the worst branch.",
-    worstTag: "SERVED WORST", rowHead: "voted by ↓ / update from →", absent: "offline",
+    worstTag: "SERVED WORST", rowHead: "voted by ↓ / update from →", absent: "offline", noUpdate: "no update",
     trainer: "trains + judges", referee: "judges only · basic PC", own: "a site does not judge its own update",
     noMix: "Round 0 is the starting model: no site has sent an update yet. Move to round 1.",
-    legendHelps: "update helps this branch", legendHurts: "update hurts this branch",
-    avg: "average", low: "worst branch",
+    legendHelps: "update helps this branch", legendHurts: "update hurts this branch", legendOff: "offline this round",
+    avg: "average", low: "worst branch", dataShare: "holds {p}% of all messages", copy: "runs a {q} copy",
+    worstLoss: "worst-served branch loss", device: "branch", devices: "branches",
+    b1h: "One bank, eight branches, one shared model",
+    b1c: "Head office and three regional hubs have GPUs and train; four small branches have only a basic PC, so they judge. Head office holds most of the messages.",
+    b1w: "Small branches cannot train, yet every one of them gets a vote.",
+    b2h: "Every branch votes on every update",
+    b2c: "Each row is a branch, each column one training site's update; a cell is how much that update lowers the branch's error on its own messages.",
+    b2w: "The small-branch rows (amber): they cannot train, but their votes set the weights in the bottom row.",
+    b3h: "Head office, with 60% of the messages, earns its weight in the open",
+    b3c: "The weight each training site's update got, every round. A site's weight stays high only while the branches measure that its update helps them.",
+    b3w: "Head office (dark): its weight is earned round by round and recorded, never assumed from its size.",
+    b3stat: "In this run Head office got {p}% of the weight on average over {n} rounds.",
+    b4h: "Every branch improves",
+    b4c: "Routing accuracy of all eight branches over the run, and the worst-served branch's loss with the FedAvg run dashed.",
+    b4label: "One demo seed; the 10-seed comparison is in Evidence",
+    b4w: "All branches improve together, the small ones included. One seed is a demonstration, not a result.",
+    b5h: "A regional hub loses its connection, and training stays stable",
+    b5c: "{dev} is offline in rounds {rounds}: it sends no update and votes on nothing. The other sites carry on, and it rejoins afterwards.",
+    b5w: "Its column reads offline with weight 0. Watch the worst-served branch's loss through the shaded rounds and after the hub rejoins.",
+    b5none: "This run has no outage",
+    b5noneC: "No site went offline in this run. Open the demo_drop run to see a regional hub lose its connection for four rounds.",
+    b5notyet: "The outage is scheduled for rounds {rounds}; this run has reached round {r} so far.",
+    b6h: "The evidence: 10 seeds, 5 methods",
+    b6c: "Drawn from the committed result files, the same files the slides read. Branch names are only the story; these are the experiment's numbers.",
+    b6w: "Read it honestly: FedAvg has the lowest mean worst-device loss. The small branches' votes make superquantile better ({w} of 10 seeds).",
+    ev1h: "Worst-served site's test loss by method", ev2h: "Ours compared with each method, paired by seed",
+    ev3h: "Weight on head office's update (60% of the data)", ev4h: "Round 1 claim, honestly",
+    ev3line: "It earns weight only when the branches measure that it helps them.",
   },
 };
 const BANK_TRAINERS = ["Head office", "Regional hub North", "Regional hub South", "Regional hub West",
                        "Regional hub East", "Regional hub Central"];
 const BANK_JUDGES = ["Town branch A", "Town branch B", "Rural branch C", "Rural branch D",
                      "Rural branch E", "Rural branch F", "Rural branch G", "Rural branch H"];
-S.story = new URLSearchParams(location.search).get("story") === "bank";
+// method labels and order as in docs/pitch/build_pitch_deck.py (ARM_LABEL, s_main_result, s_audit)
+const ARM_LABEL = {
+  superquantile_referee: "Ours (B)", uniform: "Uniform mixing", fedavg: "FedAvg",
+  referee_trainers_only: "Ours without\nweak devices", superquantile: "Superquantile\n(textbook)",
+};
+S.story = URLP.get("story") === "bank";
 const T = (k) => TEXT[S.story ? "bank" : "plain"][k];
+const fmt = (s, v) => s.replace(/\{(\w+)\}/g, (_, k) => v[k] ?? `{${k}}`);
+const esc = (s) => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const mean = (xs) => { const v = xs.filter(x => x != null); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null; };
 
 function siteName(i, st) {
   if (!S.story) return `Device ${i + 1}`;
@@ -218,21 +350,44 @@ function siteName(i, st) {
 }
 const roleName = (role) => role === "trainer" ? T("trainer") : T("referee");
 
+// true when that round's audit record says device i was not present
+function isOffline(round, i) { return !!(round && round.mix && round.mix.present && round.mix.present[i] === false); }
+
+// rounds with any device offline, and the devices offline in any of them
+function outage(st) {
+  const rounds = st.rounds.filter(r => r.mix && r.mix.present.some(p => p === false)).map(r => r.round);
+  const devs = new Set();
+  for (const r of st.rounds) if (r.mix) r.mix.present.forEach((p, i) => { if (p === false) devs.add(i); });
+  return { rounds, devs: [...devs].sort((a, b) => a - b) };
+}
+function ranges(rounds) {
+  const out = [];
+  for (const r of rounds) { const last = out[out.length - 1]; if (last && r === last[1] + 1) last[1] = r; else out.push([r, r]); }
+  return out;
+}
+const rangeText = (rs) => rs.map(([a, b]) => a === b ? `${a}` : `${a}–${b}`).join(", ");
+
 function applyStory() {
   for (const e of document.querySelectorAll("[data-k]")) e.textContent = T(e.dataset.k);
   $("storyBanner").hidden = !S.story;
   $("storyBtn").classList.toggle("on", S.story);
   $("storyBtn").textContent = S.story ? "Bank story: on" : "Bank story";
   document.querySelector("h1").textContent = S.story ? "Referee Devices · bank branches" : "Referee Devices";
-  const u = new URL(location.href);
-  if (S.story) u.searchParams.set("story", "bank"); else u.searchParams.delete("story");
+  syncUrl();
+}
+
+function syncUrl() {
+  const u = new URL(location.href), p = u.searchParams;
+  const set = (k, v) => v ? p.set(k, v) : p.delete(k);
+  set("run", S.run); set("compare", S.cmp); set("story", S.story ? "bank" : "");
+  set("mode", S.mode === "explore" ? "" : S.mode); set("beat", S.mode === "guided" ? String(S.beat) : "");
   history.replaceState(null, "", u);
 }
 
 function el(tag, attrs = {}, ...kids) {
   const e = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs)) {
-    if (k === "class") e.className = v; else if (k === "style") e.style.cssText = v; else e.setAttribute(k, v);
+    if (k === "class") e.className = v; else if (k === "style") e.style.cssText = v; else if (k === "html") e.innerHTML = v; else e.setAttribute(k, v);
   }
   for (const k of kids) if (k != null) e.append(k instanceof Node ? k : document.createTextNode(String(k)));
   return e;
@@ -248,6 +403,18 @@ async function getJSON(url) {
   return j;
 }
 
+function applyGuidedDefault() {
+  // the guided story needs a run with an outage: prefer the recorded demo pair when both exist
+  if (S.guidedDefaulted || S.mode !== "guided" || !S.runs.length) return false;
+  S.guidedDefaulted = true;
+  const has = (n) => S.runs.some(r => r.name === n);
+  if (URLP.get("run") || !has("demo_drop")) return false;
+  S.run = "demo_drop";
+  if (!URLP.has("compare") && has("demo_drop_fedavg")) S.cmp = "demo_drop_fedavg";
+  $("runSel").value = S.run; $("cmpSel").value = S.cmp || "";
+  return true;
+}
+
 async function loadRuns() {
   const j = await getJSON("/api/runs");
   S.runs = j.runs;
@@ -255,22 +422,21 @@ async function loadRuns() {
   const sel = $("runSel"), cmp = $("cmpSel");
   sel.replaceChildren(...j.runs.map(r => el("option", { value: r.name }, r.name)));
   cmp.replaceChildren(el("option", { value: "" }, "none"), ...j.runs.map(r => el("option", { value: r.name }, r.name)));
-  const fromUrl = new URLSearchParams(location.search);
-  S.run = keep || fromUrl.get("run") || (j.runs[0] && j.runs[0].name) || null;
-  S.cmp = keepCmp ?? fromUrl.get("compare") ?? "";
+  S.run = keep || URLP.get("run") || (j.runs[0] && j.runs[0].name) || null;
+  S.cmp = keepCmp ?? URLP.get("compare") ?? "";
+  applyGuidedDefault();
   if (S.run) sel.value = S.run;
   cmp.value = S.cmp || "";
-  if (!$("figs").childElementCount) {
-    const rank = f => { const i = FIG_ORDER.indexOf(f); return i < 0 ? FIG_ORDER.length : i; };
-    const figs = [...j.figures].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
-    $("figs").replaceChildren(...figs.map(f => el("figure", {},
-      el("img", { src: "/figures/" + encodeURIComponent(f), alt: f, loading: "lazy" }),
-      el("figcaption", {}, FIG_CAPTIONS[f] || f))));
-  }
 }
 
 async function refresh() {
-  if (!S.run) { $("devices").replaceChildren(el("div", { class: "empty" }, "No runs yet. Start one with scripts/run.py.")); return; }
+  if (!S.run) {
+    const msg = "No runs yet. Start one with scripts/run.py, or copy a run folder into runs/.";
+    $("devices").replaceChildren(el("div", { class: "empty" }, msg));
+    $("gBody").replaceChildren(el("div", { class: "empty" }, msg));
+    if (S.mode === "evidence" || (S.mode === "guided" && S.beat === 6)) render();
+    return;
+  }
   try {
     S.state = await getJSON("/api/state?run=" + encodeURIComponent(S.run));
     S.cmpState = S.cmp ? await getJSON("/api/state?run=" + encodeURIComponent(S.cmp)) : null;
@@ -285,14 +451,40 @@ async function refresh() {
   render();
 }
 
-function render() {
-  const st = S.state; if (!st) return;
+async function ensureSummary() {
+  if (S.summary || S.summaryErr) return;
+  try { S.summary = await getJSON("/api/summary"); }
+  catch (e) { S.summaryErr = e.message; }
+  render();
+}
+
+function setMode(m) {
+  S.mode = m;
+  for (const x of MODES) $(x === "explore" ? "live" : x).hidden = x !== m;
+  $("modeGuided").classList.toggle("on", m === "guided");
+  $("modeExplore").classList.toggle("on", m === "explore");
+  $("modeEvidence").classList.toggle("on", m === "evidence");
+  syncUrl();
+  if (m === "evidence" || m === "guided") ensureSummary();
+  if (applyGuidedDefault()) { syncUrl(); refresh(); return; }
+  render();
+}
+
+function renderHeader(st) {
   const c = st.config;
   const status = $("status");
   status.className = "pill " + st.status;
   status.textContent = st.status === "running" ? `running · ${st.rounds_done}/${st.rounds_total}` :
                        st.status === "finished" ? `finished · ${st.rounds_total} rounds` : "starting…";
-  $("cfg").textContent = `method ${c.arm} · seed ${c.seed} · ${c.n_trainers} trainers + ${c.n_infer_only} referees (${c.infer_quant})`;
+  $("cfg").textContent = `method ${c.arm} · seed ${c.seed} · ${c.n_trainers} trainers + ${c.n_infer_only} referees (${c.infer_quant})`
+    + (c.drop ? ` · outage ${c.drop}` : "");
+}
+
+function render() {
+  if (S.mode === "evidence") { renderEvidencePage(); if (S.state) renderHeader(S.state); return; }
+  const st = S.state; if (!st) { if (S.mode === "guided") renderGuided(); return; }
+  renderHeader(st);
+  if (S.mode === "guided") { renderGuided(); return; }
   const r = st.rounds[S.idx];
   if (!r) {
     $("roundLabel").textContent = "Round –";
@@ -301,90 +493,102 @@ function render() {
     return;
   }
   $("roundLabel").textContent = `Round ${r.round} / ${st.rounds_total ?? "?"}`;
-  renderDevices(st, r);
-  renderScores(st, r);
+  renderDevices(st, r, $("devices"));
+  renderScores(st, r, $("scores"));
+  const shade = ranges(outage(st).rounds);
   $("chartWorst").replaceChildren(lineChart(
-    [series(st, x => x.worst_loss, "var(--bad)", 2.5, false, st.name),
-     S.cmpState && series(S.cmpState, x => x.worst_loss, "#6b7280", 2, true, S.cmpState.name)].filter(Boolean),
-    r.round, { yFmt: v => v.toFixed(2), xMax: st.rounds_total }));
+    [series(st, x => x.worst_loss, C.red, 2.5, false, st.name),
+     S.cmpState && series(S.cmpState, x => x.worst_loss, C.slate, 2, true, S.cmpState.name)].filter(Boolean),
+    { cursor: r.round, yFmt: v => v.toFixed(2), xMax: st.rounds_total, shade }));
   $("chartAcc").replaceChildren(lineChart(
-    [series(st, x => x.mean_acc, "var(--good)", 2.5, false, `${T("avg")} · ${st.name}`),
-     series(st, x => x.min_acc, "var(--good)", 1.2, false, `${T("low")} · ${st.name}`),
-     S.cmpState && series(S.cmpState, x => x.mean_acc, "#6b7280", 2, true, `${T("avg")} · ${S.cmpState.name}`),
-     S.cmpState && series(S.cmpState, x => x.min_acc, "#6b7280", 1.2, true, `${T("low")} · ${S.cmpState.name}`)].filter(Boolean),
-    r.round, { yFmt: v => (100 * v).toFixed(0) + "%", xMax: st.rounds_total }));
+    [series(st, x => x.mean_acc, C.navy, 2.5, false, `${T("avg")} · ${st.name}`),
+     series(st, x => x.min_acc, C.navy, 1.2, false, `${T("low")} · ${st.name}`),
+     S.cmpState && series(S.cmpState, x => x.mean_acc, C.slate, 2, true, `${T("avg")} · ${S.cmpState.name}`),
+     S.cmpState && series(S.cmpState, x => x.min_acc, C.slate, 1.2, true, `${T("low")} · ${S.cmpState.name}`)].filter(Boolean),
+    { cursor: r.round, yFmt: v => (100 * v).toFixed(0) + "%", xMax: st.rounds_total, shade }));
 }
 
-function renderDevices(st, r) {
+function renderDevices(st, r, target) {
   const r0 = st.rounds[0];
   const cards = st.roles.map((role, i) => {
     const acc = r.test_acc[i], loss = r.test_loss[i];
     const d = (acc != null && r0.test_acc[i] != null) ? acc - r0.test_acc[i] : null;
-    const isWorst = i === r.worst_device;
-    const share = i === 0 && st.config.big_share != null
-      ? `holds ${Math.round(100 * st.config.big_share)}% of all ${S.story ? "messages" : "training data"}` : null;
-    return el("div", { class: `dev ${role}${isWorst ? " worst" : ""}` },
+    const isWorst = i === r.worst_device, off = isOffline(r, i);
+    const note = i === 0 && st.config.big_share != null ? fmt(T("dataShare"), { p: Math.round(100 * st.config.big_share) })
+      : role === "referee" && st.config.infer_quant ? fmt(T("copy"), { q: st.config.infer_quant }) : null;
+    return el("div", { class: `dev ${role}${isWorst ? " worst" : ""}${off ? " offline" : ""}` },
       el("div", { class: "name" }, siteName(i, st)),
       el("div", { class: "role" }, roleName(role)),
-      share ? el("div", { class: "note" }, share) : null,
+      note ? el("div", { class: "note" }, note) : null,
       el("div", { class: "acc" }, pct(acc)),
       el("div", { class: "meta" }, `loss ${num(loss)} `,
         d == null || r.round === 0 ? "" : el("span", { class: d >= 0 ? "up" : "down" }, `${d >= 0 ? "▲" : "▼"} ${(100 * Math.abs(d)).toFixed(1)} pts`)),
+      off ? el("span", { class: "tag off" }, T("absent").toUpperCase()) : null,
       isWorst ? el("span", { class: "tag" }, T("worstTag")) : null);
   });
-  $("devices").replaceChildren(...cards);
+  target.replaceChildren(...cards);
 }
 
 function cellColor(g, maxAbs) {
-  if (g == null) return "#f0f2f5";
+  if (g == null) return C.panel;
   const t = Math.min(1, Math.abs(g) / maxAbs);
   const a = 0.12 + 0.78 * t;
-  return g >= 0 ? `rgba(17,128,106,${a})` : `rgba(196,66,26,${a})`;
+  return g >= 0 ? `rgba(15,118,110,${a})` : `rgba(180,35,24,${a})`;
 }
 
-function renderScores(st, r) {
-  const box = $("scores");
+// One column per trainer, always, so columns never shift between rounds: an offline trainer keeps
+// its column (offline, weight 0) and an offline device's row reads offline across.
+function renderScores(st, r, target, { emphRef = false } = {}) {
   if (!r.mix) {
-    box.replaceChildren(el("div", { class: "empty" },
-      r.round === 0 ? T("noMix") : "No mixing record for this round."));
+    target.replaceChildren(el("div", { class: "empty" }, r.round === 0 ? T("noMix") : "No mixing record for this round."));
     return;
   }
-  const m = r.mix, K = m.w.length;
+  const m = r.mix, K = m.w.length, nt = st.config.n_trainers || K;
   const owner = m.owner.length === K ? m.owner : [...Array(K).keys()];
+  const cols = [...Array(nt).keys()];
   let maxAbs = 0.05;
-  for (const row of m.gains) for (const g of row) if (g != null && g > -900) maxAbs = Math.max(maxAbs, Math.abs(g));
+  m.gains.forEach((row, i) => { if (!isOffline(r, i)) for (const g of row) if (g != null && g > -900) maxAbs = Math.max(maxAbs, Math.abs(g)); });
   const head = el("tr", {}, el("th", { class: "rowh" }, T("rowHead")),
-    ...owner.map(o => el("th", {}, siteName(o, st))));
+    ...cols.map(t => el("th", { class: owner.includes(t) ? "" : "off" }, siteName(t, st))));
   const used = new Set(m.used_rows.length ? m.used_rows : st.roles.map((_, i) => i));
-  const rows = m.gains.map((row, i) => el("tr", {},
-    el("th", { class: "rowh", style: `color:var(--${st.roles[i]})${used.has(i) ? "" : ";opacity:.45"}` },
-      `${siteName(i, st)}${S.story ? "" : " · " + roleName(st.roles[i])}${m.present[i] === false ? ` (${T("absent")})` : ""}`),
-    ...row.map((g, k) => owner[k] === i
-      ? el("td", { class: "own", title: T("own") }, "own")
-      : el("td", { style: `background:${cellColor(g, maxAbs)};color:${g != null && Math.abs(g) / maxAbs > 0.55 ? "#fff" : "inherit"}`,
-                   title: g == null ? "no score" : `gain ${g.toFixed(4)} ± ${(m.se[i]?.[k] ?? 0).toFixed(4)} (standard error)` },
-          g == null ? "–" : g <= -900 ? "broken" : (g >= 0 ? "+" : "") + g.toFixed(2)))));
+  const rows = st.roles.map((role, i) => {
+    const offRow = isOffline(r, i), row = m.gains[i] || [];
+    const label = el("th", { class: "rowh", style: `color:${role === "trainer" ? C.navy : C.gold}${used.has(i) || offRow ? "" : ";opacity:.45"}` },
+      `${siteName(i, st)}${S.story ? "" : " · " + roleName(role)}${offRow ? ` (${T("absent")})` : ""}`);
+    const cells = cols.map(t => {
+      const k = owner.indexOf(t);
+      if (k < 0) return el("td", { class: "off" }, isOffline(r, t) ? T("absent") : T("noUpdate"));
+      if (t === i) return el("td", { class: "own", title: T("own") }, "own");
+      if (offRow) return el("td", {}, T("absent"));
+      const g = row[k];
+      return el("td", { style: `background:${cellColor(g, maxAbs)};color:${g != null && Math.abs(g) / maxAbs > 0.55 ? "#fff" : "inherit"}`,
+                        title: g == null ? "no score" : `gain ${g.toFixed(4)} ± ${(m.se[i]?.[k] ?? 0).toFixed(4)} (standard error)` },
+        g == null ? "–" : g <= -900 ? "broken" : (g >= 0 ? "+" : "") + g.toFixed(2));
+    });
+    return el("tr", { class: `${role === "trainer" ? "trow" : "rrow"}${offRow ? " offrow" : ""}` }, label, ...cells);
+  });
   const wsum = m.w.reduce((a, b) => a + (b || 0), 0) || 1;
-  const wrow = el("tr", { class: "wrow" }, el("th", { class: "rowh", style: "color:var(--ink)" }, "mixing weight →"),
-    ...m.w.map(w => { const p = (w || 0) / wsum;
+  const wrow = el("tr", { class: "wrow" }, el("th", { class: "rowh", style: `color:${C.ink}` }, "mixing weight →"),
+    ...cols.map(t => { const k = owner.indexOf(t), p = k < 0 ? 0 : (m.w[k] || 0) / wsum;
       return el("td", {}, el("div", { class: "wbar" }, el("i", { style: `width:${(100 * p).toFixed(1)}%` }), el("span", {}, (100 * p).toFixed(0) + "%"))); }));
-  const table = el("table", { class: "scores" }, el("thead", {}, head), el("tbody", {}, ...rows, wrow));
+  const table = el("table", { class: `scores${emphRef ? " emphRef" : ""}` }, el("thead", {}, head), el("tbody", {}, ...rows, wrow));
   const legend = el("div", { class: "legend" },
-    el("span", {}, el("i", { class: "sw", style: "background:rgba(17,128,106,.8)" }), T("legendHelps")),
-    el("span", {}, el("i", { class: "sw", style: "background:rgba(196,66,26,.8)" }), T("legendHurts")),
-    el("span", {}, el("i", { class: "sw", style: "background:#f0f2f5" }), "own update (not scored)"));
+    el("span", {}, el("i", { class: "sw", style: "background:rgba(15,118,110,.8)" }), T("legendHelps")),
+    el("span", {}, el("i", { class: "sw", style: "background:rgba(180,35,24,.8)" }), T("legendHurts")),
+    el("span", {}, el("i", { class: "sw", style: `background:${C.panel}` }), "own update (not scored)"),
+    m.present.some(p => p === false) ? el("span", {}, el("i", { class: "sw", style: "background:#E2E8F0" }), T("legendOff")) : null);
   const notes = [];
   if (m.no_update) notes.push("No update this round: the mixer kept the previous model.");
   if (m.note) notes.push(m.note);
-  box.replaceChildren(table, legend, ...notes.map(t => el("div", { class: "note" }, t)));
+  target.replaceChildren(table, legend, ...notes.map(t => el("div", { class: "warn" }, t)));
 }
 
 function series(st, f, color, width, dashed, label) {
   return { pts: st.rounds.map(r => [r.round, f(r)]).filter(p => p[1] != null), color, width, dashed, label };
 }
 
-function lineChart(list, cursor, { yFmt, xMax }) {
-  const W = 620, H = 270, L = 48, R = 12, T = 12, B = 68;
+function lineChart(list, { cursor = null, yFmt, xMax, shade = [], legend = true, H = 270 } = {}) {
+  const W = 620, L = 48, R = 12, Tp = 12, B = legend ? 68 : 36;
   const NS = "http://www.w3.org/2000/svg";
   const svg = document.createElementNS(NS, "svg");
   svg.setAttribute("viewBox", `0 0 ${W} ${H}`); svg.style.width = "100%";
@@ -393,27 +597,293 @@ function lineChart(list, cursor, { yFmt, xMax }) {
   const xs = all.map(p => p[0]), ys = all.map(p => p[1]);
   const x0 = 0, x1 = Math.max(...xs, xMax || 0, 1);
   let y0 = Math.min(...ys), y1 = Math.max(...ys); const pad = (y1 - y0) * 0.08 || 0.05; y0 -= pad; y1 += pad;
-  const X = x => L + (x - x0) / (x1 - x0) * (W - L - R), Y = y => T + (1 - (y - y0) / (y1 - y0)) * (H - T - B);
+  const X = x => L + (x - x0) / (x1 - x0) * (W - L - R), Y = y => Tp + (1 - (y - y0) / (y1 - y0)) * (H - Tp - B);
   const add = (tag, attrs, text) => { const e = document.createElementNS(NS, tag);
     for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v); if (text != null) e.textContent = text; svg.append(e); return e; };
+  for (const [a, b] of shade) {
+    const xa = X(Math.max(x0, a - 0.5)), xb = X(Math.min(x1, b + 0.5));
+    add("rect", { x: xa, y: Tp, width: xb - xa, height: H - Tp - B, fill: C.panel });
+    add("text", { x: (xa + xb) / 2, y: Tp + 12, "text-anchor": "middle" }, "offline");
+  }
   for (let i = 0; i <= 4; i++) { const v = y0 + (y1 - y0) * i / 4;
-    add("line", { x1: L, x2: W - R, y1: Y(v), y2: Y(v), stroke: "#e6e9ed" });
-    add("text", { x: L - 6, y: Y(v) + 4, "text-anchor": "end" }, yFmt(v)); }
+    add("line", { x1: L, x2: W - R, y1: Y(v), y2: Y(v), stroke: C.grid });
+    add("text", { x: L - 6, y: Y(v) + 4, "text-anchor": "end", class: "n" }, yFmt(v)); }
   const step = Math.max(1, Math.ceil((x1 - x0) / 10));
-  for (let x = x0; x <= x1; x += step) add("text", { x: X(x), y: H - B + 16, "text-anchor": "middle" }, x);
+  for (let x = x0; x <= x1; x += step) add("text", { x: X(x), y: H - B + 16, "text-anchor": "middle", class: "n" }, x);
   add("text", { x: W - R, y: H - B + 30, "text-anchor": "end" }, "round →");
-  if (cursor != null) add("line", { x1: X(cursor), x2: X(cursor), y1: T, y2: H - B, stroke: "#9aa3ae", "stroke-dasharray": "3 3" });
+  if (cursor != null) add("line", { x1: X(cursor), x2: X(cursor), y1: Tp, y2: H - B, stroke: C.grey, "stroke-dasharray": "3 3" });
   list.forEach((s, i) => {
     if (!s.pts.length) return;
     add("path", { d: s.pts.map((p, j) => `${j ? "L" : "M"}${X(p[0]).toFixed(1)},${Y(p[1]).toFixed(1)}`).join(""),
       fill: "none", stroke: s.color, "stroke-width": s.width, "stroke-dasharray": s.dashed ? "6 4" : "none" });
     for (const p of s.pts) if (s.width > 2) add("circle", { cx: X(p[0]), cy: Y(p[1]), r: 2.6, fill: s.color });
+    if (!legend) return;
     const lx = L + (i % 2) * 260, ly = H - B + 44 + Math.floor(i / 2) * 15;
     add("line", { x1: lx, x2: lx + 18, y1: ly - 4, y2: ly - 4, stroke: s.color, "stroke-width": s.width, "stroke-dasharray": s.dashed ? "5 3" : "none" });
     add("text", { x: lx + 24, y: ly }, s.label.length > 44 ? s.label.slice(0, 43) + "…" : s.label);
   });
   return svg;
 }
+
+// ---------- pure SVG helpers (strings) for the Evidence view and beat 3 ----------
+
+function svgLabel(x, y, text, attrs = "") {
+  const lines = String(text).split("\n");
+  return `<text x="${x}" y="${y}" text-anchor="middle" ${attrs}>${lines.map((l, i) =>
+    `<tspan x="${x}" dy="${i ? 14 : 0}">${esc(l)}</tspan>`).join("")}</text>`;
+}
+
+// groups: [{label, values:[...], ours}] -> dots per seed, a mean bar and its value
+function svgDots(groups, { W = 640, H = 300, yLabel = "" } = {}) {
+  const L = 52, R = 16, Tp = 14, B = 50;
+  const all = groups.flatMap(g => g.values).filter(v => v != null);
+  if (!all.length) return "";
+  let y0 = Math.min(...all), y1 = Math.max(...all); const pad = (y1 - y0) * 0.08 || 0.05; y0 -= pad; y1 += pad;
+  const bw = (W - L - R) / groups.length;
+  const X = i => L + bw * (i + 0.5), Y = v => Tp + (1 - (v - y0) / (y1 - y0)) * (H - Tp - B);
+  let s = `<svg viewBox="0 0 ${W} ${H}" style="width:100%">`;
+  for (let i = 0; i <= 4; i++) { const v = y0 + (y1 - y0) * i / 4;
+    s += `<line x1="${L}" x2="${W - R}" y1="${Y(v)}" y2="${Y(v)}" stroke="${C.grid}"/>`
+       + `<text class="n" x="${L - 6}" y="${Y(v) + 4}" text-anchor="end">${v.toFixed(2)}</text>`; }
+  if (yLabel) s += `<text x="14" y="${(H - B) / 2}" transform="rotate(-90 14 ${(H - B) / 2})" text-anchor="middle">${esc(yLabel)}</text>`;
+  groups.forEach((g, i) => {
+    const vals = g.values.filter(v => v != null), mu = mean(vals);
+    const col = g.ours ? C.amber : C.grey;
+    vals.forEach((v, k) => { s += `<circle cx="${X(i) + (k - (vals.length - 1) / 2) * 5}" cy="${Y(v)}" r="4" fill="${col}" fill-opacity="${g.ours ? .75 : .65}"/>`; });
+    if (mu != null) {
+      s += `<line x1="${X(i) - bw * 0.3}" x2="${X(i) + bw * 0.3}" y1="${Y(mu)}" y2="${Y(mu)}" stroke="${g.ours ? C.gold : C.ink}" stroke-width="3"/>`
+         + `<text class="n" x="${X(i) + bw * 0.32}" y="${Y(mu) + 4}" style="fill:${g.ours ? C.gold : C.ink};font-weight:700">${mu.toFixed(3)}</text>`;
+    }
+    s += svgLabel(X(i), H - B + 18, g.label, `style="fill:${g.ours ? C.gold : C.ink};font-weight:${g.ours ? 700 : 400}"`);
+  });
+  return s + "</svg>";
+}
+
+// values: [{label, value (0..1), ours}] -> percentage bars with an equal-share line
+function svgBars(values, { W = 560, H = 290, equal = null } = {}) {
+  const L = 44, R = 12, Tp = 14, B = 50;
+  const bw = (W - L - R) / values.length;
+  const X = i => L + bw * (i + 0.5), Y = p => Tp + (1 - p / 100) * (H - Tp - B);
+  let s = `<svg viewBox="0 0 ${W} ${H}" style="width:100%">`;
+  for (const p of [0, 25, 50, 75, 100])
+    s += `<line x1="${L}" x2="${W - R}" y1="${Y(p)}" y2="${Y(p)}" stroke="${C.grid}"/><text class="n" x="${L - 6}" y="${Y(p) + 4}" text-anchor="end">${p}%</text>`;
+  values.forEach((v, i) => {
+    const p = 100 * (v.value ?? 0);
+    s += `<rect x="${X(i) - bw * 0.31}" y="${Y(p)}" width="${bw * 0.62}" height="${Y(0) - Y(p)}" fill="${v.ours ? C.amber : C.grey}"/>`
+       + `<text class="n" x="${X(i)}" y="${Y(p) - 6}" text-anchor="middle" style="fill:${v.ours ? C.gold : C.ink};font-weight:700;font-size:13px">${v.value == null ? "–" : p.toFixed(0) + "%"}</text>`
+       + svgLabel(X(i), H - B + 18, v.label, `style="fill:${v.ours ? C.gold : C.ink};font-weight:${v.ours ? 700 : 400}"`);
+  });
+  if (equal != null)
+    s += `<line x1="${L}" x2="${W - R}" y1="${Y(equal)}" y2="${Y(equal)}" stroke="${C.slate}" stroke-dasharray="4 3"/>`
+       + `<text x="${W - R}" y="${Y(equal) - 5}" text-anchor="end">equal share ${equal}%</text>`;
+  return s + "</svg>";
+}
+
+// stacked weight per trainer, one bar per mixed round
+function svgStack(st, { W = 1100, H = 360 } = {}) {
+  const L = 48, R = 12, Tp = 12, B = 40, nt = st.config.n_trainers;
+  const mixed = st.rounds.filter(r => r.mix);
+  const total = Math.max(st.rounds_total || 0, mixed.length ? mixed[mixed.length - 1].round : 1);
+  const bw = (W - L - R) / total;
+  const X = rnd => L + bw * (rnd - 1), Y = p => Tp + (1 - p) * (H - Tp - B);
+  let s = `<svg viewBox="0 0 ${W} ${H}" style="width:100%">`;
+  for (const p of [0, .25, .5, .75, 1])
+    s += `<line x1="${L}" x2="${W - R}" y1="${Y(p)}" y2="${Y(p)}" stroke="${C.grid}"/><text class="n" x="${L - 6}" y="${Y(p) + 4}" text-anchor="end">${p * 100}%</text>`;
+  for (const r of mixed) {
+    const m = r.mix, wsum = m.w.reduce((a, b) => a + (b || 0), 0) || 1;
+    let acc = 0;
+    for (let t = 0; t < nt; t++) {
+      const k = m.owner.indexOf(t), p = k < 0 ? 0 : (m.w[k] || 0) / wsum;
+      if (p > 0) s += `<rect x="${X(r.round) + bw * 0.12}" y="${Y(acc + p)}" width="${bw * 0.76}" height="${Y(acc) - Y(acc + p)}" fill="${TRAINER_SHADES[t % TRAINER_SHADES.length]}" stroke="#fff" stroke-width="1"/>`;
+      if (t === 0 && p >= 0.08) s += `<text class="n" x="${X(r.round) + bw / 2}" y="${Y(acc + p / 2) + 5}" text-anchor="middle" style="fill:#fff;font-weight:700;font-size:13px">${(100 * p).toFixed(0)}</text>`;
+      acc += p;
+    }
+    const offT = [...Array(nt).keys()].filter(t => isOffline(r, t));
+    if (offT.length) s += `<text x="${X(r.round) + bw / 2}" y="${H - B + 32}" text-anchor="middle" style="fill:${C.red};font-size:11px">${offT.map(t => t + 1).join(",")} off</text>`;
+    s += `<text class="n" x="${X(r.round) + bw / 2}" y="${H - B + 17}" text-anchor="middle">${r.round}</text>`;
+  }
+  return s + "</svg>";
+}
+
+// ---------- evidence ----------
+
+function renderEvidence(summary, target) {
+  if (!summary) {
+    target.replaceChildren(el("div", { class: "err", style: "display:block" },
+      S.summaryErr ? `The 10-seed summaries could not be read: ${S.summaryErr}` : "Loading the 10-seed summaries…"));
+    return;
+  }
+  const m = summary.main, e = summary.extra, share = summary.share, b = e.b_vs;
+  const order = ["superquantile_referee", "fedavg", "uniform", "referee_trainers_only", "superquantile"];
+  const muW = (a) => mean(m.worst[a]), accM = (a) => 100 * mean(m.accuracy[a]);
+  const dots = svgDots(order.map(a => ({ label: ARM_LABEL[a], values: m.worst[a], ours: a === "superquantile_referee" })),
+                       { yLabel: "worst-device test loss (lower is better)" });
+  // rows, labels and order copied from docs/pitch/build_pitch_deck.py s_paired (deck slide 10)
+  const rows = [
+    ["Superquantile, trainers' own losses only", m.wins.superquantile, m.mean_reduction.superquantile, m.bootstrap_ci_95.superquantile],
+    ["Judges may only accept or reject", b.vote_referee.wins, b.vote_referee.mean_diff, b.vote_referee.ci_95],
+    ["FedMGDA (simple, on trainer updates)", b.fedmgda.wins, b.fedmgda.mean_diff, b.fedmgda.ci_95],
+    ["Ours without the weak devices' scores", m.wins.referee_trainers_only, m.mean_reduction.referee_trainers_only, m.bootstrap_ci_95.referee_trainers_only],
+    ["Uniform mixing", m.wins.uniform, m.mean_reduction.uniform, m.bootstrap_ci_95.uniform],
+    ["Ours, smaller scoring batch (64)", b.sb64.wins, b.sb64.mean_diff, b.sb64.ci_95],
+    [`FedProx (mu = ${e.chosen_mu})`, b.fedprox.wins, b.fedprox.mean_diff, b.fedprox.ci_95],
+    ["FedAvg", m.wins.fedavg, m.mean_reduction.fedavg, m.bootstrap_ci_95.fedavg],
+  ];
+  const n = m.seeds.length;
+  const sgn = (x, d) => (x >= 0 ? "+" : "") + x.toFixed(d);
+  const lo = (x) => Math.abs(x) < 0.001 ? sgn(x, 4) : sgn(x, 3);  // a positive bound is never shown as +0.000
+  const paired = `<table class="paired"><thead><tr><th>Ours compared with</th><th>Seeds where ours is lower</th>
+    <th>Mean difference in worst loss</th><th>95% interval</th></tr></thead><tbody>${rows.map(([name, w, d, ci], i) =>
+    `<tr class="${i === 0 ? "hl" : ""}"><td>${esc(name)}</td><td class="n">${w} of ${n}</td>
+     <td class="n ${d > 0 ? "pos" : "neg"}">${sgn(d, 3)}</td><td class="n">${lo(ci[0])} to ${sgn(ci[1], 3)}</td></tr>`).join("")}</tbody></table>`;
+  const shareOrder = ["superquantile_referee", "fedavg", "superquantile", "uniform", "referee_trainers_only"];
+  const bars = svgBars(shareOrder.map(a => ({ label: ARM_LABEL[a], value: share[a], ours: a === "superquantile_referee" })), { equal: 25 });
+  const gap = m.accuracy_gap_vs_fedavg_points;
+  target.replaceChildren(el("div", { class: "ev" },
+    el("div", { class: "panel", html: `<h2>${esc(T("ev1h"))}</h2>${dots}
+      <p class="note2">Dots are seeds, bars are means. Measure: the highest test loss of the 8 devices, averaged over the last 3 of 30 rounds.</p>
+      <p>Lowest mean worst-device loss: <b>FedAvg</b> (<span class="mono">${muW("fedavg").toFixed(3)}</span> vs ours <span class="mono">${muW("superquantile_referee").toFixed(3)}</span>).
+      Accuracy (mean over devices): <b>ours ${accM("superquantile_referee").toFixed(1)}%, FedAvg ${accM("fedavg").toFixed(1)}%</b> (<span class="mono">${sgn(gap, 2)}</span> points).</p>` }),
+    el("div", { class: "panel", html: `<h2>${esc(T("ev2h"))}</h2>${paired}
+      <p class="note2">Positive = ours lower. Adding the weak devices' scores to superquantile is the one comparison whose interval sits above zero, just.
+      Intervals are descriptive and not corrected for 8 comparisons. FedAvg and FedProx remain strong baselines.</p>` }),
+    el("div", { class: "panel", html: `<h2>${esc(T("ev3h"))}</h2>${bars}
+      <p>Under our method it gets <b>${(100 * share.superquantile_referee).toFixed(0)}%</b> of the weight, about as much as under FedAvg (${(100 * share.fedavg).toFixed(0)}%).
+      ${esc(T("ev3line"))}</p><p class="note2">Mean over rounds, then over seeds 0–9, from each run's audit log.</p>` }),
+    el("div", { class: "panel", html: `<div class="claim"><h3>${esc(T("ev4h"))}</h3>
+      <p>Lower than uniform and than ours-without-weak-devices on at least 9 of 10 seeds: <b>not met</b>
+      (${m.wins.uniform} and ${m.wins.referee_trainers_only} of ${n}).</p>
+      <p>Accuracy within 1 point of FedAvg: <b>${Math.abs(gap) <= 1 ? "met" : "not met"}</b> (<span class="mono">${sgn(gap, 2)}</span> points).</p></div>
+      <p class="note2" style="margin-top:10px">Source: docs/midway/main_summary.json, extra_summary.json and docs/pitch/deck_numbers.json, the files the slides read.</p>` })));
+}
+
+function renderEvidencePage() { renderEvidence(S.summary, $("evBody")); }
+
+// ---------- guided demo ----------
+
+function latestMixed(st) { for (let i = st.rounds.length - 1; i >= 0; i--) if (st.rounds[i].mix) return st.rounds[i]; return null; }
+
+function setFrame(head, cap, what, roundText, stat) {
+  $("gHead").textContent = head; $("gCap").textContent = cap; $("gRound").textContent = roundText || "";
+  $("gWhat").replaceChildren(...[el("b", {}, "What to see"), what, stat ? el("span", { class: "stat" }, stat) : null].filter(x => x != null));
+  $("stepbar").replaceChildren(...BEATS.map((name, i) => {
+    const b = el("button", { class: i + 1 === S.beat ? "on" : i + 1 < S.beat ? "done" : "" }, `${i + 1} ${name}`);
+    b.addEventListener("click", () => goBeat(i + 1));
+    return b;
+  }));
+}
+
+function goBeat(n) {
+  S.beat = Math.min(6, Math.max(1, n)); S.outStep = 0; syncUrl();
+  if (S.beat === 6) ensureSummary();
+  render();
+}
+
+function renderGuided() {
+  const st = S.state, body = $("gBody"), n = S.beat;
+  const head = T(`b${n}h`), cap = T(`b${n}c`), what = T(`b${n}w`);
+  if (n === 6) {
+    const w = S.summary ? S.summary.main.wins.superquantile : "?";
+    setFrame(head, cap, fmt(what, { w }));
+    const box = el("div");
+    renderEvidence(S.summary, box);
+    const link = el("a", { href: "#", class: "btnlink" }, "Open the Evidence view →");
+    link.addEventListener("click", ev => { ev.preventDefault(); setMode("evidence"); });
+    body.replaceChildren(box, el("div", { style: "margin-top:10px" }, link));
+    return;
+  }
+  if (!st || !st.rounds.length) {
+    setFrame(head, cap, what);
+    body.replaceChildren(el("div", { class: "empty" }, st ? "Loading the model and data; round 0 appears in a moment." : "No run selected."));
+    return;
+  }
+  const last = st.rounds[st.rounds.length - 1];
+  const of = (r) => `Round ${r.round} / ${st.rounds_total ?? "?"}`;
+  if (n === 1) {
+    const r0 = st.rounds[0];
+    setFrame(head, cap, what, of(r0));
+    const box = el("div", { class: "devices" }); renderDevices(st, r0, box);
+    body.replaceChildren(box);
+  } else if (n === 2) {
+    const r = latestMixed(st) || last;
+    setFrame(head, cap, what, of(r));
+    const box = el("div", { class: "panel" }); renderScores(st, r, box, { emphRef: true });
+    body.replaceChildren(box);
+  } else if (n === 3) {
+    const shares = st.rounds.filter(r => r.mix).map(r => {
+      const m = r.mix, k = m.owner.indexOf(0), s = m.w.reduce((a, b) => a + (b || 0), 0) || 1;
+      return k < 0 ? 0 : (m.w[k] || 0) / s; });
+    const stat = shares.length ? fmt(T("b3stat"), { p: (100 * mean(shares)).toFixed(0), n: shares.length }) : null;
+    setFrame(head, cap, what, of(last), stat);
+    const legend = el("div", { class: "legend" }, ...[...Array(st.config.n_trainers).keys()].map(t =>
+      el("span", {}, el("i", { class: "sw", style: `background:${TRAINER_SHADES[t % TRAINER_SHADES.length]}` }), siteName(t, st))));
+    body.replaceChildren(el("div", { class: "panel", html: svgStack(st) }), legend);
+    if (!shares.length) body.replaceChildren(el("div", { class: "empty" }, T("noMix")));
+  } else if (n === 4) {
+    setFrame(head, cap, what, of(last));
+    const accSeries = st.roles.map((role, i) => series(st, x => x.test_acc[i], role === "trainer" ? C.navy : C.amber,
+                                                       i === 0 ? 2.6 : 1.6, false, siteName(i, st)));
+    const accLegend = el("div", { class: "legend" },
+      el("span", {}, el("i", { class: "sw", style: `background:${C.navy}` }), `${roleName("trainer")} (thick: ${siteName(0, st)})`),
+      el("span", {}, el("i", { class: "sw", style: `background:${C.amber}` }), roleName("referee")));
+    const shade = ranges(outage(st).rounds);
+    const lossSeries = [series(st, x => x.worst_loss, C.red, 2.6, false, `${st.config.arm} · ${st.name}`),
+      S.cmpState && series(S.cmpState, x => x.worst_loss, C.slate, 2, true, `${S.cmpState.config.arm} · ${S.cmpState.name}`)].filter(Boolean);
+    body.replaceChildren(el("div", { class: "g2" },
+      el("div", { class: "panel" }, el("h2", {}, T("aH").split(":")[0]),
+        lineChart(accSeries, { yFmt: v => (100 * v).toFixed(0) + "%", xMax: st.rounds_total, legend: false, shade }), accLegend),
+      el("div", { class: "panel" }, el("span", { class: "seedlabel" }, T("b4label")), el("h2", {}, T("wH")),
+        lineChart(lossSeries, { yFmt: v => v.toFixed(2), xMax: st.rounds_total, shade }))));
+  } else if (n === 5) {
+    renderBeat5(st, body, head, what);
+  }
+}
+
+function renderBeat5(st, body, head, what) {
+  const o = outage(st);
+  const last = st.rounds[st.rounds.length - 1];
+  if (!o.rounds.length) {
+    const planned = st.config.drop;
+    if (planned) {
+      setFrame(head, fmt(T("b5notyet"), { rounds: planned, r: last.round }), what, `Round ${last.round} / ${st.rounds_total ?? "?"}`);
+      const box = el("div", { class: "devices" }); renderDevices(st, last, box);
+      body.replaceChildren(box);
+      return;
+    }
+    setFrame(T("b5none"), T("b5noneC"), what);
+    const kids = [];
+    if (S.runs.some(r => r.name === "demo_drop")) {
+      const a = el("a", { href: "#", class: "btnlink" }, "Open demo_drop →");
+      a.addEventListener("click", ev => { ev.preventDefault(); S.run = "demo_drop"; $("runSel").value = S.run;
+        if (S.runs.some(r => r.name === "demo_drop_fedavg")) { S.cmp = "demo_drop_fedavg"; $("cmpSel").value = S.cmp; }
+        setFollow(true); syncUrl(); refresh(); });
+      kids.push(a);
+    }
+    body.replaceChildren(el("div", { class: "empty" }, ...kids));
+    return;
+  }
+  // step through the outage rounds, then the round the device is back (when it exists)
+  const steps = [...o.rounds];
+  const after = o.rounds[o.rounds.length - 1] + 1;
+  if (st.rounds.some(r => r.round === after)) steps.push(after);
+  S.outStep = Math.min(Math.max(0, S.outStep), steps.length - 1);
+  const rnd = steps[S.outStep], r = st.rounds.find(x => x.round === rnd);
+  const devs = o.devs.map(i => siteName(i, st)).join(", ");
+  const back = !o.rounds.includes(rnd);
+  setFrame(head, fmt(T("b5c"), { dev: devs, rounds: rangeText(ranges(o.rounds)) }), what,
+           `Round ${rnd} / ${st.rounds_total ?? "?"}${back ? " · back online" : " · offline"}`);
+  const cards = el("div", { class: "devices" }); renderDevices(st, r, cards);
+  const table = el("div"); renderScores(st, r, table);
+  const lossSeries = [series(st, x => x.worst_loss, C.red, 2.6, false, `${st.config.arm} · ${st.name}`),
+    S.cmpState && series(S.cmpState, x => x.worst_loss, C.slate, 2, true, `${S.cmpState.config.arm} · ${S.cmpState.name}`)].filter(Boolean);
+  const nav = el("div", { class: "outnav" }, `↑ / ↓ step through the outage: ${S.outStep + 1} of ${steps.length}`);
+  body.replaceChildren(el("div", { class: "g5" },
+    el("div", {}, cards, el("div", { class: "panel", style: "margin-top:12px" }, el("h2", {}, T("wH")),
+      lineChart(lossSeries, { cursor: rnd, yFmt: v => v.toFixed(2), xMax: st.rounds_total, shade: ranges(o.rounds), H: 250 }))),
+    el("div", { class: "panel" }, table, nav)));
+}
+
+// ---------- controls ----------
 
 function stopPlay() { clearInterval(S.playTimer); S.playTimer = null; $("playBtn").classList.remove("on"); $("playBtn").textContent = "Replay"; }
 function setFollow(on) { S.follow = on; $("followBtn").classList.toggle("on", on); }
@@ -430,27 +900,36 @@ $("playBtn").addEventListener("click", () => {
     S.idx++; $("slider").value = S.idx; render();
   }, 1400);
 });
-$("runSel").addEventListener("change", e => { stopPlay(); S.run = e.target.value; setFollow(true); refresh(); });
-$("cmpSel").addEventListener("change", e => { S.cmp = e.target.value; refresh(); });
+$("runSel").addEventListener("change", e => { stopPlay(); S.run = e.target.value; S.outStep = 0; setFollow(true); syncUrl(); refresh(); });
+$("cmpSel").addEventListener("change", e => { S.cmp = e.target.value; syncUrl(); refresh(); });
 $("storyBtn").addEventListener("click", () => { S.story = !S.story; applyStory(); render(); });
+$("modeGuided").addEventListener("click", () => setMode("guided"));
+$("modeExplore").addEventListener("click", () => setMode("explore"));
+$("modeEvidence").addEventListener("click", () => setMode("evidence"));
 document.addEventListener("keydown", e => {
-  if (e.target.tagName === "SELECT") return;
+  if (["SELECT", "INPUT", "TEXTAREA"].includes(e.target.tagName) || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (S.mode === "guided") {
+    if (e.key === " " || e.key === "ArrowRight") goBeat(S.beat + 1);
+    else if (e.key === "ArrowLeft") goBeat(S.beat - 1);
+    else if (/^[1-6]$/.test(e.key)) goBeat(+e.key);
+    else if (e.key === "Escape") setMode("explore");
+    else if (S.beat === 5 && (e.key === "ArrowDown" || e.key === "ArrowUp")) { S.outStep += e.key === "ArrowDown" ? 1 : -1; render(); }
+    else return;
+    e.preventDefault();
+    return;
+  }
+  if (S.mode !== "explore") return;
   const n = S.state ? S.state.rounds.length : 0;
   if (e.key === "ArrowRight" && S.idx < n - 1) { stopPlay(); setFollow(false); S.idx++; }
   else if (e.key === "ArrowLeft" && S.idx > 0) { stopPlay(); setFollow(false); S.idx--; }
   else return;
   $("slider").value = S.idx; render();
 });
-for (const [btn, show] of [["tabLive", "live"], ["tabResults", "results"]]) {
-  $(btn).addEventListener("click", () => {
-    $("live").hidden = show !== "live"; $("results").hidden = show !== "results";
-    $("tabLive").classList.toggle("on", show === "live"); $("tabResults").classList.toggle("on", show === "results");
-  });
-}
 
 (async () => {
   applyStory();
   try { await loadRuns(); } catch (e) { showErr("Dashboard server not reachable: " + e.message); }
+  setMode(S.mode);
   await refresh();
   setInterval(async () => { if (S.follow && !S.playTimer) { try { await loadRuns(); } catch (_) {} await refresh(); } }, 2000);
 })();
