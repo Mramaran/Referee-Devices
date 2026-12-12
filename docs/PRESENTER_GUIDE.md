@@ -137,11 +137,27 @@ The **Bank story** button only renames the devices as bank branches; every numbe
 - **"Referee Devices"** is the project name.
 - **Guided demo / Explore / Evidence** are three views. Use Guided demo for the presentation.
 - **Run** is which recorded training run is shown. **Compare with** is a second run shown as a dashed
-  line (FedAvg).
+  line (FedAvg). See "The Run and Compare with dropdowns" below.
 - **Status pill** shows whether the run is finished or live.
 - **Bank story** relabels the devices as bank branches. Say: *"Only the names change. Every number is
   from a real run."*
 - **Right side** shows the run's settings (number of devices, rounds).
+
+### The Run and Compare with dropdowns
+
+The top bar shows **Run: `demo_drop`** and **Compare with: `demo_drop_fedavg`**. These choose which
+recorded runs are on screen.
+
+| Name | What it is | Where it shows |
+|---|---|---|
+| `demo_drop` | **Our method.** 8 branches, 15 rounds; one regional hub (device 3) goes offline in rounds 6 to 9 | Everything on the page: score table, weights, accuracy lines |
+| `demo_drop_fedavg` | **Plain FedAvg** with the same data, the same seed and the same outage | The **dashed line** on the worst-off loss chart |
+| `demo_nodrop` | Our method with **no outage** (not shown in the demo) | Only as backup: it proves the round-8 jump is not caused by the dropout |
+
+If a judge asks, say: *"The top run is ours with a hub going offline. The dashed line is FedAvg with
+the same data and the same outage, so it's a fair side-by-side."*
+
+You don't need to touch these dropdowns: the guided demo link selects both automatically.
 
 ### Guided demo (the main presentation, 6 steps)
 
