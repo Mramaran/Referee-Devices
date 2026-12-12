@@ -151,9 +151,33 @@ HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1 .venv/bin/python scripts/run.py --name ju
 On **CPU**, skip the live run: copy a finished run folder made on a GPU machine (the whole
 folder, for example `runs/jury1/`) into `runs/`, pick it under **Run**, and press **Replay**.
 
-Controls: **Follow live** jumps to each new round; **Compare with** draws a second run
-dashed; **Replay** and the left/right arrow keys step through rounds; **Bank story**
-relabels the page as one bank with eight branches (labels only, same numbers).
+The page has three modes (buttons at the top):
+
+- **Guided demo**: six beats for the projector (Setup, Judge, Mix, Converge, Dropout,
+  Evidence). Space or → next, ← back, 1-6 jump, ↑/↓ step through the outage in beat 5, Esc to
+  Explore. It opens the recorded `demo_drop` run (compared with `demo_drop_fedavg`) when both
+  are in `runs/`. Link for the finals: http://127.0.0.1:8765/?mode=guided&story=bank
+- **Explore**: one run round by round. **Follow live** jumps to each new round; **Compare
+  with** draws a second run dashed; **Replay** and the left/right arrow keys step through
+  rounds. A device that is offline in a round is greyed out, and its column reads "offline".
+- **Evidence**: the 10-seed results, drawn from `docs/midway/*_summary.json` and
+  `docs/pitch/deck_numbers.json` (the same files the slides use).
+
+**Bank story** relabels every mode as one bank with eight branches (labels only, same numbers).
+
+The two demo runs for the guided mode (**GPU**, about 10 minutes each; device 3 is offline in
+rounds 6-9):
+
+```bash
+HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1 .venv/bin/python scripts/run.py --name demo_drop --seed 201 --arm superquantile_referee --n-trainers 4 --n-infer-only 4 --rounds 15 --score-batch 256 --drop 3:6-9
+```
+
+```bash
+HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1 .venv/bin/python scripts/run.py --name demo_drop_fedavg --seed 201 --arm fedavg --n-trainers 4 --n-infer-only 4 --rounds 15 --score-batch 256 --drop 3:6-9
+```
+
+On a **CPU** laptop, copy the finished `runs/demo_drop/` and `runs/demo_drop_fedavg/`
+folders from the GPU machine into `runs/`; the guided demo replays them.
 
 ---
 

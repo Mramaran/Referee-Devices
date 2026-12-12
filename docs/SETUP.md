@@ -232,8 +232,32 @@ published 4-bit results; use it to show the system working, not to quote results
 A local web page that shows a run as it happens: the 8 devices with their accuracy (the
 worst-off one marked), the referee score table (how much each device says each trainer's
 update helps or hurts it), the mixing weights the method chose, and the worst-device loss and
-accuracy curves. A second tab shows the committed 10-seed result figures. It needs no
-internet and nothing beyond the project's install.
+accuracy curves. It needs no internet and nothing beyond the project's install.
+
+It has three modes, picked with the buttons at the top or `?mode=` in the link:
+
+- **Guided demo** (`?mode=guided`): six beats for presenting (1 Setup, 2 Judge, 3 Mix,
+  4 Converge, 5 Dropout, 6 Evidence). Keys: Space or → next, ← back, 1-6 jump, ↑/↓ step through
+  the outage rounds in beat 5, Esc to Explore. When `runs/demo_drop` and `runs/demo_drop_fedavg`
+  exist and the link names no run, it opens them. On a run with no outage, beat 5 says so.
+- **Explore** (the default): one run round by round, with the controls below.
+- **Evidence** (`?mode=evidence`): the 10-seed comparison drawn from
+  `docs/midway/main_summary.json`, `docs/midway/extra_summary.json` and
+  `docs/pitch/deck_numbers.json`, the files the pitch deck reads.
+
+The guided demo's two runs take device 3 offline for rounds 6-9 (`--drop DEVICE:FIRST-LAST`,
+devices numbered from 1 as on the page; simulation only). They take about 10 minutes each on the GPU:
+
+```bash
+HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1 .venv/bin/python scripts/run.py --name demo_drop --seed 201 --arm superquantile_referee --n-trainers 4 --n-infer-only 4 --rounds 15 --score-batch 256 --drop 3:6-9
+```
+
+```bash
+HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1 .venv/bin/python scripts/run.py --name demo_drop_fedavg --seed 201 --arm fedavg --n-trainers 4 --n-infer-only 4 --rounds 15 --score-batch 256 --drop 3:6-9
+```
+
+Each folder has a `provenance.txt` with the commit and the command. A CPU laptop replays copies
+of the two folders.
 
 Terminal 1, the dashboard:
 
@@ -263,7 +287,10 @@ written. Other controls:
   worst-off device becomes "served worst". It only changes labels and text. Every number is the
   same, and a banner states that AG News stands in for customer messages. Click it again for
   the plain device view.
-- A link can preselect runs and the story: `http://127.0.0.1:8765/?run=jury1&compare=jury1_fedavg&story=bank`.
+- A device offline in a round (a `--drop` run) is greyed out, and in the score table its column reads
+  "offline" with weight 0.
+- A link can preselect runs, mode and story: `http://127.0.0.1:8765/?run=jury1&compare=jury1_fedavg&story=bank`,
+  or for the finals `http://127.0.0.1:8765/?mode=guided&story=bank`.
 
 On a CPU-only laptop, copy a run folder made on a GPU machine (for example `runs/jury1/`)
 into `runs/` and replay it. Copy the whole folder; the dashboard only reads it.

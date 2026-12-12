@@ -521,18 +521,19 @@ def s_demo(pdf):
         ax.set_yticks([])
         for sp in ax.spines.values():
             sp.set_color(BORDER)
-        s.text(6.55, 5.62, "The dashboard in bank story mode, round 3 of a real run.", size=9.5, color=SLATE,
-               style="italic")
+        s.text(6.55, 5.62, "Guided demo, beat 2, in bank story mode: the last round of the recorded run.",
+               size=9.5, color=SLATE, style="italic")
         s.text(6.55, 5.82, "AG News stands in for customer messages.", size=9.5, color=SLATE, style="italic")
     s.bullets(0.8, 1.85, [
-        [("Start a run on the laptop GPU", True), ("; the dashboard follows it round by round "
-                                                   "(about 40 s per round).", False)],
+        [("Guided demo in six beats", True), (" on a recorded 15-round run, so the story does not "
+                                               "depend on a live GPU.", False)],
         [("Point at the score table:", True), (" four branches that cannot train vote on every update; "
                                                "harmful ones get 0%.", False)],
         [("Watch the worst-served branch", True), (" (red card) and its curve come down.", False)],
-        [("Dropout:", True), (" stop one branch's node in the Flower demo; the run carries on, "
-                             "and the branch rejoins later.", False)],
-        [("Backup:", True), (" a recorded run to replay, plus the 10-seed results tab.", False)],
+        [("Dropout:", True), (" a regional hub is offline for rounds 6-9; its update is missing, the "
+                             "others carry on, and it rejoins.", False)],
+        [("Evidence and live:", True), (" the 10-seed results from the same files as these slides; a new "
+                                        "run on the GPU can be followed live (about 40 s per round).", False)],
     ], width=5.4, size=14, gap=0.22)
     s.save()
 
